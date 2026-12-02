@@ -1278,3 +1278,63 @@ paths, no executable C before ratified B prerequisites, no premature
 P6/P7/P8 work (AGENTS.md sections 1/5) without explicit owner exception.
 S2-B implementation not authorized. D-09 count remeasurement independent;
 D-15 unchanged. P5 IN_REVIEW / NOT ACCEPTED.
+
+
+## 24. B1-A-prime corrected summary and narrow execution gate — 2026-12-02
+
+The latest Arena summary withdraws both invalid claims in section 23:
+unavailable-is-None overflow condition and legal persisted count=41
+replay. Proposed placement after existing replay comparison and
+require_existing rejection, before constructing a fresh evaluation,
+is technically suitable for bounded implementation. The full untracked
+packet and addendum were not available in the conversation or file search;
+their exact types, anchors and R1–R18 test definitions are not certified.
+No tests executed by reviewer. Main remains 91bbca728273b676f9669e3c39c597c44257849b.
+
+Independent proposed first increment (B1-A-prime only): four exact paths,
+backend/app/services/p5_run_gate.py,
+backend/tests/p5/test_p5_run_gate.py,
+docs/phase-reports/PHASE_5_REPORT.md,
+docs/roadmap/PHASE_PROGRESS.md.
+The two docs append-only. This narrower reviewer-defined scope supersedes
+the uninspected five-path template for this authorization. A fifth path,
+docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md, stays prohibited until
+fresh owner authorization of the actual measured D-09 pairing. Do not
+invent or preauthorize a future literal pairing. Measure all node IDs,
+preserve all original cases, report whole/P2/P3/P4/P5/other counts and
+supported Python version; no guard modification or hidden exclusion.
+
+F1 separate immutable typed refusal for fresh count>40, with truthful
+actual count and bounded non-sensitive identity/reason metadata; no
+ordinary receipt fields that assert persistence, no invented gate
+evaluation ID, decision, replay status or runtime token. Keep existing
+unavailable precedence, snapshot fingerprint, stable key, replay equality,
+conflict priority and ordered blocker semantics byte-for-byte where
+representable. F1 owns rollback of refusal (not commit). F2 public
+inspect_current_run_gate_locked remains receipt-only or existing typed
+409; prove require_existing cannot return refusal, with explicit defensive
+type narrowing in same module if necessary. No caller-owned transaction
+rollback in F2. Verify real call graph and document limitations. Existing
+legitimate unavailable receipts with counts<=40 are not refused.
+Real migrated synthetic F0/F1 fixtures: exact40, fresh41, repeat and
+concurrency, zero evaluation/blocker/audit deltas on refusal, legal old
+37/40 replays, semantic collision priority, shared fact cardinality,
+document-only blockers, unchanged precedence; verify downstream F2/RB3/RB4
+no writes and no proceed on missing/overflow evidence using authorized
+test module or unchanged existing tests. If required tests cannot fit
+scope, stop and request specific additional path, not weaken evidence.
+No arbitrary count clamping, truncation, CHECK relaxation, version bump,
+c1-prime, generic IntegrityError suppression, guard or dependency changes.
+Separate draft PR from verified main. No merge, no B2–B5/C/D code until
+independent review and explicit authorization. Pending owner comment.
+
+Parallel C preparation, not runtime authorization: use existing A0
+saver observations to construct acceptance cases for pending writes on
+already sealed parents, thread/lock reentrancy, interrupted saver writes,
+cross-store crash cuts, replay/deletion/replacement of raw envelopes,
+pre-deserialization authentication and trusted app-DB anchor; retain
+restart reconciliation per AGENTS.md 3.2, do not claim atomic cross-DB
+commit. C implementation depends on ratified B ownership and lifecycle.
+B2 issue-bound proof, B3 authority, B4 durable structured audit and B5
+closed reset refusal inventory remain open; no blanket closure implied.
+P5 IN_REVIEW / NOT_ACCEPTED. No P6–P8 implementation authorization.
