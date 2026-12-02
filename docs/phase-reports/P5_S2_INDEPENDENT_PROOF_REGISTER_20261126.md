@@ -1215,3 +1215,66 @@ establish canonical schema, transaction and reset authority, semantic
 audit collision checks, bounded tests and exact allowed paths.
 D-09 remeasurement and D-15 scope are independent decisions, not waived.
 Keep PR #49 draft. S2-B/C/D implementation remains NOT_STARTED.
+
+
+## 23. B decision-summary independent review and parallel work boundary — 2026-12-02
+
+Current main independently confirmed at 91bbca728273b676f9669e3c39c597c44257849b.
+Input is Arena's pasted decision summary, NOT the untracked
+P5_S2_B_DECISION_PACKET_20261127.md itself. Full packet not available
+in this conversation or the exact named-file search; no five-path
+allowlist or complete packet authorization inferred. No tests rerun.
+
+B1 BLOCKED AS PROPOSED. Exact source p5_run_gate.py:736–785 sets
+unavailable=too_many_blocking_facts unconditionally for count>40,
+then compares replay evidence. models.py:919–921 disallows any
+persisted count>40. The summary's refusal gated by unavailable is None
+therefore cannot fix the actual 41-count INSERT failure, and a legal
+persisted 41-count 1.0.0 replay is not possible under intact schema.
+Do not reclassify an unavailable receipt with count<=40 as overflow.
+Candidate narrow control flow: preserve the complete existing evaluation
+and precedence, perform existing replay semantic comparison (including
+conflict for inconsistent old rows), preserve require_existing F2
+read-only rejection, then refuse fresh nonrepresentable count>40 before
+constructing/inserting evaluation, blockers or audit. Explicit separate
+typed refusal, actual count, bounded metadata, no certified receipt or
+fabricated gate decision. Public F1 owns rollback on refusal; F2 must
+never accept a refusal as persisted proceed. No version, fingerprint,
+historical blocker semantics or schema change. Test real fresh exact40,
+overflow41, old unavailable replays (37/40), multi-issue/shared fact
+counts, repeat refusal, zero evaluation/blocker/audit deltas, collision,
+F2 no-write and no proceed. Review full packet and actual call graph
+before authorizing paths; no c1-prime.
+
+B2 direction sound; 220 not independently ratified from summary.
+Source 421–475 per-fact and document issue sites, 477–514 existing
+P3 issues (unique document/type index models.py:753), 608–661
+second-pass conflict sites, and 665–699 omission identities require
+separate issue/fact/history bounds and proof of F0 input limits,
+deduplication including message differences and exact reachable
+reason vocabulary. No widening of all state bounds. Maintain S0
+truthful typed refusal/abort boundary; no invented HALT/N8.
+B3 bounded versus preventive guarantee is honest but not closure of
+lease/slice/writer authority; explicitly assign unresolved persistence
+owner and stage before C/D wiring. Reconcile 23 application tables vs
+24 including migration bookkeeping; actual measured inventory needed.
+B4 models.py:399–414 and audit.py:77–146 store clipped safe_detail
+and existing key, not lossless structured adapter metadata. Optional
+verify_semantics cannot recover nonstored values. Define canonical
+structured durable companion and privacy allowlist, collision and
+atomic ownership before claiming complete equality. Existing P2/P3/P4
+behavior must not change silently. REPLACE/UPSERT probe is reported,
+not accepted migration evidence. B5 direction sound: guaranteed request
+writer lock before auth DML, same-clock/no-op and immutable history
+refusal; actual dependency entrypoint and error contract must be pinned.
+No blanket rejection of all unrelated audit history without defined scope.
+
+Parallel allocation recommendation: Arena implements narrow B increments
+after explicit owner scope, reviewer owns review register, independent
+proof/design preparation for C (saver scheduling, seal coverage, lock
+ordering, restart authority), and synthetic acceptance case matrix for
+remaining P5 slices without runtime code. Avoid overlapping implementation
+paths, no executable C before ratified B prerequisites, no premature
+P6/P7/P8 work (AGENTS.md sections 1/5) without explicit owner exception.
+S2-B implementation not authorized. D-09 count remeasurement independent;
+D-15 unchanged. P5 IN_REVIEW / NOT ACCEPTED.
