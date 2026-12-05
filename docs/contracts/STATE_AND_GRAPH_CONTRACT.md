@@ -521,7 +521,7 @@ Routing rules:
 - The two SQLite files cannot share a transaction. Nothing in this contract claims they can; consistency is
   achieved by ordering (app-DB commit **before** checkpoint write) plus an idempotent, replayable finalize step
   (§7.2).
-- Retention: checkpoints are runtime artifacts. Reset (`POST /api/v1/demo/reset`) deletes app DB + checkpoint DB + uploads together.
+- Retention: checkpoints are gitignored runtime artifacts. `POST /api/v1/demo/reset` is database-only — it clears eligible synthetic rows inside SQLite `BEGIN IMMEDIATE`, preserves unrelated `audit_event` rows, refuses with `409 E_DEMO_RESET_BLOCKED` whenever any migration-`0008` workflow history exists (regardless of `workflow_run.status`), returns `503 E_DATABASE_BUSY` (`Retry-After: 1`) strictly on verified SQLite lock contention, and never deletes app DB files, checkpoint DB files, logs, or uploads on disk (operators remove local files manually when disposing of a runtime database).
 
 ### 5.2 Interrupt contract
 

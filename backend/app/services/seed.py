@@ -374,7 +374,7 @@ def clear_demo_data(db: Session) -> None:
     patient, because ``user.patient_id`` must be non-NULL exactly when the role
     is ``patient``. Audit rows and files on disk are untouched.
     """
-    inspector = inspect(db.get_bind())
+    inspector = inspect(db.connection())
     present = set(inspector.get_table_names())
 
     db.execute(delete(CheckinIdempotency))
