@@ -361,3 +361,106 @@ AssertionError: handoff should quote the whole-backend collection 1546
 - Rollback: do not merge this draft. If an owner later integrates the candidate, revert its implementation commit through a separately reviewed PR; the old overflow CHECK failure would return. No migration or persistent-data rollback is needed. Disposable smoke/pytest databases are not tracked. Do not rewrite history, modify main directly or delete audit/receipt rows.
 - Owner/reviewer checklist: [ ] independently review source and real migrated regressions; [ ] explicitly decide D-09 **1546 / 443** and the fifth-path authorization; [ ] verify supported Python 3.12 exact-head CI; [ ] owner Windows verification; [ ] Central Engineering review before any subsequent implementation. Issue [#14](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/issues/14) remains OPEN. No merge, auto-merge, self-approval or phase acceptance.
 - **P5-S2-B1-A-prime = IMPLEMENTED_REVIEW_REQUIRED; `P5=IN_REVIEW_NOT_ACCEPTED`.** B2–B5/C/D remain unimplemented. P4 remains CONDITIONALLY_ACCEPTED_SYNTHETIC; GOLD-EX-11 FAIL / NOT PROVEN; RB3-75..77 deferred; DR-006 persistence prohibited; runtime demo policy unapproved/inactive. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## 21. P5-S2-B1-R1 owner-authorized D-09 correction and verification (2026-12-05)
+
+### 21.1 Entry, authority and independent finding
+
+Verified before edits: live main `91bbca728273b676f9669e3c39c597c44257849b`; assigned branch `arena/f6dfab48-ai-doctor-followup-agent`; local and remote PR #51 HEAD `94f27c729a61f8916c96dacd9f51aee566c4ed24`, tree `c6cc9d97c82d2dde9d92edc0e2f8cb269fce7d1f`; clean worktree; PR OPEN / DRAFT. Live [owner comment 7438848749](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/51#issuecomment-7438848749), marker `OWNER-AUTHORIZE-P5-S2-B1-D09-1546-443`, author `Muhammed-Fathi` (repository owner; OWNER association), created/updated `2026-12-05T13:34:17Z`, authorizes this correction and precisely the **1546 / 443** collection pairing. Authorization was appended to `PHASE_PROGRESS.md` **before** editing the Windows handoff.
+
+Central Engineering independently reviewed the actual published implementation and supplied its technically acceptable bounded disposition; no redesign or application-code change was requested or performed. Central Engineering also independently retrieved both original hosted Python 3.12 logs: [push backend job 145683628721](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47523127209/job/145683628721) and [PR backend job 145683844425](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47523196214/job/145683844425). Per that supplied verification, both logs identify the sole reported failing test `backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes`, assertion `AssertionError: handoff should quote the whole-backend collection 1546`. This is **Central Engineering's independent log finding**, not a claim that Arena retrieved those raw logs. Earlier Arena log-access limitations and the old red run conclusions remain historical facts.
+
+### 21.2 Exact continuation scope and preservation proof
+
+Only these three paths change relative to entry `94f27c7`, each **append-only**:
+
+- `docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md`: current measured pairing and suite breakdown, explicitly collection-only, preserving all earlier Windows and acceptance statements.
+- `docs/phase-reports/PHASE_5_REPORT.md`: this evidence and owner verification procedure.
+- `docs/roadmap/PHASE_PROGRESS.md`: authorization-first record and verification results.
+
+No executable file changed. `git diff --exit-code 94f27c729a61f8916c96dacd9f51aee566c4ed24 -- . ':(exclude)docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md' ':(exclude)docs/phase-reports/PHASE_5_REPORT.md' ':(exclude)docs/roadmap/PHASE_PROGRESS.md'` returned **0**, with empty output. Final publication checks also compare all Git entries (mode, object ID, path) outside this exact three-path allowlist and verify that every changed file begins with its complete entry-commit byte content. This proves complete executable-tree equality, not merely selected source-file similarity. Original guard, tests, CI configuration, dependency artifacts, migrations and safety boundaries are unchanged.
+
+Fresh collection compared against the preserved entry and accepted-baseline node lists: all **1546 entry node IDs identical**, all **1526 baseline node IDs preserved**, with the same 20 authorized P5 additions. Sorted newline-delimited node SHA-256 remains `7c8ea1ae852a82682d13e31ca3f7e1cb592544847a565be68424a2b15bbb2031`; baseline remains `50f00edb9a2fa74606611af40b636c33161c6b0693f6c9976072f6522e8a00be`.
+
+Current **collection**, unchanged from entry: **1546 collected**, of which **443** are the P3 suite; P2 284 / P4 379 / P5 306 / other 134. These counts are not passed-test counts. The separate executed pytest results below must not be substituted for Windows evidence.
+
+### 21.3 Executed locally on the surviving environment
+
+Linux **CPython 3.11.2**, unsupported/supplementary only; same surviving hash-locked `.venv`, **no dependency install, upgrade or artifact change** in this continuation. Supported Python 3.12 hosted CI is a separate gate.
+
+| Exact command | Actual exit / observed result |
+|---|---|
+| `.venv/bin/python -V` | 0; Python 3.11.2 |
+| `.venv/bin/python -m pip check` | 0; no broken requirements |
+| `.venv/bin/python -m pytest backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes --tb=short` | **0; 1 passed**, 3.12 s |
+| `.venv/bin/python -m pytest -o addopts='' --collect-only -q` | **0; 1546 collected**, 0.45 s; exact node sets/counts unchanged as above |
+| `.venv/bin/python -m pytest backend/tests --tb=short` | **0; 1546 passed / 0 failed / 0 skipped**, 215.89 s |
+| `.venv/bin/python -m ruff check .` | 0; all checks passed |
+| `.venv/bin/python -m ruff format --check .` | 0; 151 files already formatted |
+| `.venv/bin/python scripts/python/scan_repository.py` | 0; 306 tracked files, 7 secret patterns, 4 claim patterns |
+| `git diff --check` | 0 |
+
+D-09's authorized note corrects the local guard failure; no guard was modified or bypassed. No Windows, PowerShell, live OCR, browser, model, GPU or runtime activation was executed here. No fresh local migration/OpenAPI campaign was needed for a documentation-only tree; their final exact-head CI steps must be verified, not inferred from earlier results. The full local regression includes the existing migration/OpenAPI tests but remains supplementary on 3.11.
+
+### 21.4 Owner Windows verification — procedure, NOT executed here
+
+Run in a **new Windows PowerShell 5.1 session**, with Git, Python Launcher `py -3.12` and Node 22 (at least 22.12). Use a fresh isolated clone of the existing PR branch; do not operate in main, copy an existing `.env`, reuse its venv/database, or start the app/model. The approved final SHA is supplied in the final R1 PR #51 evidence comment (a commit cannot name its own hash here). Stop if the cloned branch has moved from that approved SHA; do not silently test a different tip. None of the steps below grants merge or Phase 5 acceptance.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$ApprovedSha = Read-Host 'Paste the exact final R1 HEAD from the PR #51 handoff'
+if ($ApprovedSha -notmatch '^[0-9a-f]{40}$') { throw 'A full reviewed SHA is required' }
+$Accept = Join-Path $env:TEMP ('P5-B1-R1-' + [guid]::NewGuid().ToString('N'))
+git clone --single-branch --branch arena/f6dfab48-ai-doctor-followup-agent https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent.git $Accept
+if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+Set-Location -LiteralPath $Accept
+$ActualSha = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $ActualSha -ne $ApprovedSha) { throw 'Candidate identity differs; stop' }
+git rev-parse HEAD 'HEAD^{tree}'
+git status --porcelain
+if (git status --porcelain) { throw 'Fresh acceptance tree must be clean' }
+$env:APP_VENV_DIR = Join-Path $Accept '.venv'
+# Do not inherit a main-checkout database/migration/upload override.
+foreach ($Name in @('DATABASE_URL', 'ALEMBIC_DATABASE_URL', 'UPLOAD_DIR', 'PYTHONPATH', 'APP_GIT_SHA')) {
+    Remove-Item -LiteralPath ('Env:' + $Name) -ErrorAction SilentlyContinue
+}
+$Evidence = Join-Path $env:TEMP ('P5-B1-R1-evidence-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $Evidence | Out-Null
+Start-Transcript -Path (Join-Path $Evidence 'windows-verification.txt')
+py -3.12 --version
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 required' }
+node --version
+if ($LASTEXITCODE -ne 0) { throw 'Node required' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\setup.ps1 -SkipDatabase
+if ($LASTEXITCODE -ne 0) { throw 'setup.ps1 failed' }
+$Py = Join-Path $env:APP_VENV_DIR 'Scripts\python.exe'
+& $Py -V
+& $Py -m pip check
+if ($LASTEXITCODE -ne 0) { throw 'Dependency check failed' }
+& $Py -m pytest -o addopts='' --collect-only -q
+if ($LASTEXITCODE -ne 0) { throw 'Collection failed' }
+& $Py -m pytest backend/tests/p3 -o addopts='' --collect-only -q
+if ($LASTEXITCODE -ne 0) { throw 'P3 collection failed' }
+& $Py -m pytest backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'D-09 guard failed' }
+& $Py -m pytest backend/tests/p5/test_p5_run_gate.py -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'F1 regression failed' }
+# Explicit summary and all skipped identities/reasons, in addition to test_all.
+& $Py -m pytest backend/tests -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'Full backend regression failed' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\test_all.ps1
+$QualityExit = $LASTEXITCODE
+Write-Host ('test_all.ps1 exit=' + $QualityExit)
+git rev-parse HEAD 'HEAD^{tree}'
+git status --porcelain
+Stop-Transcript
+if ($QualityExit -ne 0) { throw 'Quality gate failed; preserve evidence and stop' }
+```
+
+`setup.ps1 -SkipDatabase` installs exact locked dependencies and frontend packages in the disposable clone without migrating an application DB. Existing `test_all.ps1` runs wrapper/shutdown self-tests, Ruff, backend pytest, temporary Alembic upgrade/downgrade/reupgrade, OpenAPI, frontend typecheck/lint/tests/build and scanner. Do not supply `-BackendOnly`. Optional Playwright is intentionally not requested; report it **SKIPPED, not PASS**. No server, seed, reset or model is required. Retain the transcript even on failure (call `Stop-Transcript` manually if an earlier step throws). Confirm actual 1546 whole-backend and 443 P3 collection; record actual passed/failed/skipped totals and every skipped node/reason. Do not assume the local Linux 1546-pass outcome applies to Windows. Include Python/Node versions, final HEAD/tree, script/native exit statuses, quality summary and final clean tracked worktree in the owner evidence. Preserve original main and its data untouched; do not upload `.env`, credentials, databases or any real data.
+
+### 21.5 Publication, remaining gates and rollback
+
+Publish one documentation-only continuation commit on the existing PR #51 branch; no duplicate PR. Final commit/tree and push/PR CI run/job IDs are recorded in the final R1 PR comment and handoff. This section is written before that publication, so **does not claim future CI results**. Both new exact-head jobs must be checked for backend tests, migration smoke, OpenAPI and scanner (not merely overall lint or frontend). If raw logs remain inaccessible, report job IDs and exact candidate identity for Central Engineering; do not invent per-test totals from metadata. Owner Windows verification and independent final Central Engineering disposition remain required, even if hosted CI is green.
+
+D-09 pairing authorization is now explicit and its correction is implemented; earlier statements that this authorization was pending describe the pre-R1 checkpoint. This is not B1 acceptance, Windows acceptance, Phase 5 acceptance or authorization for B2–B5/C/D. No source/test/dependency/migration/guard/CI edits, redesign, further B implementation, merge, self-approval or runtime activation. All historical safety restrictions remain. Issue #14 stays OPEN. Rollback of this R1 commit would remove only the appended documentation and restore the D-09 guard failure; no migration or data rollback is needed. Use a reviewed revert, not a history rewrite or direct main change. **Stop for Central Engineering. `P5=IN_REVIEW_NOT_ACCEPTED`. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
