@@ -2106,3 +2106,15 @@ As reviewed by Central Engineering, the owner executed Windows build 22621 / Pow
 - **Authorized paths:** `backend/app/services/p5_run_foundation.py`, `backend/tests/p5/test_p5_run_foundation.py`, `docs/contracts/STATE_AND_GRAPH_CONTRACT.md`, `docs/phase-reports/PHASE_5_REPORT.md`, `docs/roadmap/PHASE_PROGRESS.md` (documents append-only).
 - **Explicitly forbidden:** changes to P4 inspectors, the audit service, the database session factory, B5, migrations, dependencies, public HTTP routes, the D-09 guard and Windows handoff, CI configuration, the runtime graph, migration `0009`; no merge, self-approval, runtime activation or Phase 5 acceptance.
 - **Safety:** academic/synthetic data only — **NOT FOR CLINICAL USE**; Issue #14 remains open.
+
+## P5-F0 preventive fencing R2 — correction record
+
+- **Entry:** HEAD `3478a4786d80793c41d2b48c34fac4f6e385f42e`, tree `115ec4b18ca2ed0c0b3e1a9775047455e9772eef`; accepted `main` `c12446ee22fa5ce7419888732ad232388f820cbc` an ancestor; local HEAD equal to the remote tip; clean worktree; complete history after `git fetch --unshallow`. Authorization recorded in `18e4d6c` before implementation.
+- **R2-F01 resolved:** the ownership inventory now follows the real call graph (13 classes, adding `ExtractedFact`, `FactVerification`, `AuditEvent`) and is checked at both mapper and table resolution. At entry, binding `AuditEvent` to a foreign engine was accepted and **succeeded**, leaving `workflow_run` on the main engine and its `workflow.run.started` audit row on the foreign engine — a real atomicity break, now refused before adoption.
+- **R2-F02 resolved:** R1's duplicate-id helper was pre-lock validation, not post-lock rollback evidence; its docstring is corrected and genuine post-lock witnesses added (revocation at the lock boundary per supported driver configuration, and failure after the manifest flush).
+- **R2-F03 bounded:** capability-gated `sqlite3.Connection.autocommit` cases added; 4 skip with explicit reasons on this CPython 3.11.2 sandbox where no 3.12 runtime is reachable. Logic additionally validated against a capability shim. Hosted 3.12.16 and owner Windows 3.12 remain authoritative.
+- **Measured here:** p2 284 · p3 443 · p4 379 · p5 421 · other 134 · whole backend **1661 collected** (accepted `main` 1606; R1 1645). Full backend **1656 passed, 4 skipped, 1 failed** — the single failure being P3's self-referential handoff count test, which still quotes 1606/443.
+- **Outstanding owner action:** authorize the D-09 pairing **1661 collected / 443 P3**. This round does not edit `PHASE_3_WINDOWS_ACCEPTANCE.md` or override pytest options.
+- **Disposition:** `P5_S2_B1=ACCEPTED_MERGED`, `P5_S2_B2_CAPACITY=ACCEPTED_MERGED`, `P5_S2_B5_CORE=ACCEPTED_MERGED`, `F0_PREVENTIVE_FENCING=R2_REVIEW_REQUIRED`, `P5=IN_REVIEW_NOT_ACCEPTED`.
+- **Unresolved (unchanged):** B2 projection-refusal, omission/P3 representability and schema-integrity obligations; B3/B4, C/D; migration `0009`; runtime activation. Issue #14 remains open.
+- **Safety:** academic/synthetic data only — **NOT FOR CLINICAL USE**.

@@ -925,3 +925,65 @@ Driver modes were measured, not assumed: `isolation_level=None`, `isolation_leve
 The D-09 handoff asserts a *paired* current collection note, and the R1 authorization explicitly forbids overriding pytest options to satisfy it. This round must not edit `PHASE_3_WINDOWS_ACCEPTANCE.md`, so the handoff still says `1606 collected / 443 P3` while the tree now collects **1645 / 443**. The new pairing — **1645 collected, of which 443 are the P3 suite** — is reported here for separate owner authorization rather than silently written into the Windows handoff. Until then that single D-09 test is expected to fail, exactly as it did for every predecessor HEAD.
 
 **Boundary unchanged:** zero production HTTP callers, no graph execution, no runtime policy activation, no `workflow_run.status` transition, no migration `0009`, no new error codes, no change to B5, the session factory, the D-09 guard or CI. P5 remains `IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=R1_REVIEW_REQUIRED`. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-F0 preventive fencing R2 — transitive ownership and rollback-evidence correction (not acceptance)
+
+Owner authorization `OWNER-AUTHORIZE-P5-F0-PREVENTIVE-FENCING-R2` ([PR #54 comment 7447562843](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/54#issuecomment-7447562843), `2026-12-05T23:25:30Z`) was verified live and appended to `PHASE_PROGRESS.md` in `18e4d6c` **before** implementation. Entry was HEAD `3478a4786d80793c41d2b48c34fac4f6e385f42e` (tree `115ec4b18ca2ed0c0b3e1a9775047455e9772eef`) with accepted `main` `c12446ee22fa5ce7419888732ad232388f820cbc` an ancestor, local HEAD equal to the remote branch tip, a clean tracked worktree and complete history.
+
+**Entry-environment disclosure.** The agent sandbox was re-provisioned between rounds: it arrived as a *shallow* clone parked on `main` at `c12446e`, carrying the R1 content only as uncommitted worktree changes, with no remote-tracking ref for the assigned branch. Recovery was non-destructive and disclosed here: `git fetch` of the assigned branch, `git update-ref` of the local branch to the fetched remote tip `3478a47`, then `git fetch --unshallow` (456 commits). No history was rewritten, no `git clean` was run, no commit was lost — the sandbox worktree was byte-identical to `3478a47`, and a diff was preserved at `/tmp/recovery_r2/sandbox_parent_worktree.diff` before any movement. No force-push, no new PR. Python dependencies from the locked dev requirement set were reinstalled after the re-provision.
+
+### R2-F01 — the inventory did not follow the call graph
+
+R1 declared ten mapped classes from F0's own imports. The real chain reaches three more: `create_run_foundation` -> `inspect_offline_recovery_selection` -> `inspect_selected_document_verification` -> `_decision_matches` reads **`ExtractedFact`** and **`FactVerification`**, and `create_run_foundation` -> `append_audit_event` SELECTs and flushes **`AuditEvent`**.
+
+This was **actually exercised at the entry HEAD**, not asserted from inspection. With `sessionmaker(bind=main_engine, binds={AuditEvent: foreign_engine})` the entry gate **accepted the session**, `create_run_foundation` **succeeded**, and the result was:
+
+| location | `workflow_run` rows | `workflow.run.started` audit rows |
+| --- | --- | --- |
+| main engine | 1 | 0 |
+| foreign engine | 0 | 1 |
+
+The run and its audit event were not in the same transaction at all — F0-E's atomicity claim was false under a supported-looking `Session`. `ExtractedFact` and `FactVerification` bindings were accepted identically. After the correction the *same* arrangement is refused with `400 E_VALIDATION` before adoption: 0 runs and 0 audit rows on **both** engines.
+
+Correction: the inventory now holds all 13 reachable classes; the gate verifies both `get_bind(mapper=inspect(model))` (ORM queries and flush persisters) and `get_bind(clause=model.__table__)` (Core statements); a guard test re-derives the inventory by walking `app.services` imports from `p5_run_foundation.py` so it cannot silently narrow again; and a successful-path test proves one physical DBAPI connection carried every statement while the standard repository Session persisted run, selected sources and the audit row atomically.
+
+Supported boundary stated explicitly: only a trusted internal `Session`'s *configured binding arrangement* is proven single-connection. Monkey-patched `get_bind`/`connection`, engine or connection `event` hooks, custom `Session` subclasses or connection providers are outside the contract; no such configuration comes from the unmodified repository factory.
+
+### R2-F02 — the rollback evidence was pre-lock, not post-lock
+
+R1's `_caller_with_invalid_request` passed duplicate document ids. `_canonical_ids` rejects those **before** `BEGIN IMMEDIATE`, so it proved pre-lock validation only. The coverage is kept and its docstring corrected. Two genuine post-lock witnesses were added:
+
+1. `test_f0_post_lock_refusal_rolls_back_only_its_own_transaction` — for each supported driver configuration, an independent connection revokes the stored session while F0 waits at `BEGIN IMMEDIATE`; the case asserts the lock was actually taken, the authentication clock was sampled exactly once *after* it, the `403` occurred after it, F0's own transaction was rolled back, only the previously committed run survived, the writer lock was released, and a competing writer with a 0.05 s busy timeout proceeded.
+2. `test_f0_mid_persistence_failure_after_lock_leaves_no_partial_state` — failure injected on the audit SELECT after the run and manifest rows were already flushed, proving the whole F0 transaction unwinds with real rows pending and nothing partial survives.
+
+### R2-F03 — Python 3.12 capability evidence, honestly bounded
+
+`sqlite3.Connection.autocommit` is distinct from SQLAlchemy's `isolation_level="AUTOCOMMIT"` (which remains supported and measured). Capability-gated cases cover legacy control (supported) and `autocommit=True`/`False` (refused before adoption, authority read, write or clock sample; a caller-owned transaction survives). **This sandbox is CPython 3.11.2 and no Python 3.12 runtime could be obtained** (`uv` downloads and the apt mirror are outside the egress allowlist), so those four cases **skip with explicit reasons** rather than claiming execution. The guard's logic was separately validated here against a `sqlite3.Connection` subclass shim exposing the 3.12 attribute: legacy mode accepted, modes 0 and 1 refused. Hosted Python 3.12 (3.12.16) and owner Windows 3.12 execution remain the authority for version-specific behaviour.
+
+### Verification actually executed (Linux, CPython 3.11.2, SQLAlchemy 2.1.8, pytest 9.2.0)
+
+| command | result |
+| --- | --- |
+| `pytest backend/tests/p5/test_p5_run_foundation.py -q` | **69 passed, 4 skipped** |
+| `pytest backend/tests/p5 -q` | **417 passed, 4 skipped** |
+| `pytest backend/tests/p2 -q` | **284 passed** |
+| `pytest backend/tests/p4 -q` | **379 passed** |
+| `pytest backend/tests/p5/test_p5_s2_b5_reset.py -q` | **54 passed** |
+| `pytest backend/tests -q` | **1656 passed, 4 skipped, 1 failed** — P3 handoff count test only |
+| `ruff check backend/` | clean |
+| `ruff format --check backend/` | 147 files already formatted |
+| alembic upgrade → downgrade `0007` → upgrade | 24 → 21 → 24 tables, head `0008_p4_rb3_review_persistence` |
+| `python3 scripts/python/check_openapi.py` | PASS (17 paths / 18 operations / 43 schemas) |
+| `python3 scripts/python/scan_repository.py` | PASS (307 tracked files) |
+
+The four skips are the Python 3.12 `sqlite3.Connection.autocommit` cases described above.
+
+### Collection (measured, not estimated)
+
+Accepted `main` `c12446e` **1606** → R1 `3478a47` **1645** → R2 **1661**. Against accepted `main`: **55 added, 0 removed, 0 renamed**. Against R1 entry: **16 added, 0 removed**. P3 unchanged at **443**. Breakdown now P2 284 · P3 443 · P4 379 · P5 421 · other 134.
+
+### Outstanding owner decision
+
+The D-09 handoff asserts a paired current collection note and still says `1606 collected / 443 P3`, while the tree now collects **1661 / 443**. The R2 authorization forbids editing `PHASE_3_WINDOWS_ACCEPTANCE.md` and forbids overriding pytest options, so the pairing — **1661 collected, of which 443 are the P3 suite** — is reported here for separate owner authorization. That single D-09 test is therefore expected to fail, as it did for every predecessor HEAD; it is a documentation-authorization gap, not a regression in this round.
+
+**Boundary unchanged:** zero production HTTP callers, no graph execution, no runtime policy activation, no `workflow_run.status` transition, no migration `0009`, no new error codes, no change to the P4 inspectors, audit service, session factory, B5, D-09 guard, handoff or CI. P5 remains `IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=R2_REVIEW_REQUIRED`. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
