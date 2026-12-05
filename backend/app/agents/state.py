@@ -100,9 +100,9 @@ DEMO_NOTICE = "EDUCATIONAL / SYNTHETIC DATA / NOT FOR CLINICAL USE"
 
 # --- upstream producer maxima (documented bounded projection contract) -----------------#
 #
-# Every collection bound below is the *accepted producer's* maximum, so a valid
-# upstream payload is never silently truncated or rejected. Where two producers
-# feed one collection the bound is their documented sum.
+# Collection bounds below are producer maxima or conservative capacities, not
+# guarantees that every producer field is representable. Unsupported output must
+# never be silently truncated or repaired; projection refusal remains separate.
 
 #: F0 ``MAX_SELECTED_DOCUMENTS`` (``p4_rb3_review_persistence``).
 MAX_SELECTED_DOCUMENTS = 5
@@ -118,6 +118,8 @@ MAX_FACTS = 40
 MAX_HISTORY_OBSERVATIONS = 100
 #: F1 ``MAX_GATE_FACTS`` (also the persisted ``blocking_fact_count`` CHECK bound).
 MAX_BLOCKING_FACTS = 40
+#: Conservative F1 issue-list capacity, not a claim of an exact reachable maximum.
+MAX_GATE_ISSUES = 220
 #: RB3 ``MAX_PERSISTED_ITEMS`` / ``MAX_PERSISTED_LINKS`` / ``MAX_EXCLUSIONS``.
 MAX_PERSISTED_ITEMS = 12
 MAX_PERSISTED_LINKS = 24
@@ -1184,10 +1186,10 @@ class AgentError(Strict):
 class GateIssueRef(Strict):
     """``RunGateIssue`` shape as emitted by the F1 gate — **full semantic identity**.
 
-    The accepted producer orders blockers by exactly these fields when it
-    validates a replay: ``(issue_type, reason_code, document_id, fact_ids)``.
-    ``message`` is the canonical rendered message (``render_message``). Comparing
-    only the issue-type names would accept a forged blocker (owner decision D-12).
+    F1 orders and deduplicates full issues including the rendered ``message``.
+    Its persisted replay compares the multiset of four-field semantic keys below;
+    messages are recomputed, not stored. Never deduplicate the list by that key:
+    two producer issues can share it while carrying different messages.
     """
 
     issue_type: IssueType
@@ -1587,7 +1589,7 @@ class GateEvaluationRef(Strict):
     gate_version: SemVer
     input_fingerprint_sha256: Sha256
     decision: GateDecision
-    issues: list[GateIssueRef] = Field(default_factory=list, max_length=MAX_BLOCKING_FACTS)
+    issues: list[GateIssueRef] = Field(default_factory=list, max_length=MAX_GATE_ISSUES)
     historical_excluded_vi002_ids: list[Uuid] = Field(
         default_factory=list, max_length=MAX_BLOCKING_FACTS
     )
@@ -2484,6 +2486,7 @@ __all__ = [
     "MAX_EVENTS",
     "MAX_EXTRACTION_ATTEMPTS",
     "MAX_FACTS",
+    "MAX_GATE_ISSUES",
     "MAX_HISTORY_OBSERVATIONS",
     "MAX_MANIFEST_OBSERVATIONS",
     "MAX_MANIFEST_OMISSIONS",

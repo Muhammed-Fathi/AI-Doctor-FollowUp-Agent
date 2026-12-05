@@ -3672,3 +3672,398 @@ def test_r202_structural_eligibility_grants_no_runtime_authority() -> None:
     assert eligible.runtime_evaluable is False
     assert eligible.policy_status == "unapproved"
     assert eligible.workflow_completed is False
+
+
+# === P5-S2-B2: separate gate-issue capacity (synthetic only) ==========================
+
+
+def test_b2_issue_capacity_boundaries_and_ordered_roundtrip() -> None:
+    """REQ-VERIFY-01: issue cardinality is not the distinct blocking-fact count."""
+    assert S.MAX_GATE_ISSUES == 220
+    assert "MAX_GATE_ISSUES" in S.__all__
+    issues = [
+        _issue(reason_code=f"synthetic_reason_{i:03d}", message=f"Synthetic issue {i}.")
+        for i in range(221)
+    ]
+    for size in (40, 41, 220):
+        ref = _gate(S.GateDecision.HALT, issues=issues[:size], count=1)
+        decoded = S.GateEvaluationRef.model_validate_json(ref.model_dump_json())
+        assert decoded.issues == issues[:size]
+        assert decoded.blocking_fact_count == 1
+    with pytest.raises(ValidationError, match="at most 220"):
+        _gate(S.GateDecision.HALT, issues=issues, count=1)
+    with pytest.raises(ValidationError, match="distinct referenced fact count"):
+        _gate(S.GateDecision.HALT, issues=issues[:41], count=2)
+
+
+def test_b2_issue_multiplicity_document_only_and_legacy_shapes() -> None:
+    """REQ-VERIFY-01: F1 full identity includes messages; P3 identities stay separate."""
+    first = _issue(issue_type=S.IssueType.VI_006, message="A synthetic source conflict.")
+    second = _issue(issue_type=S.IssueType.VI_006, message="A synthetic glucose conflict.")
+    assert first.semantic_key() == second.semantic_key()
+    halt = _gate(S.GateDecision.HALT, issues=[first, second], count=1)
+    decoded = S.GateEvaluationRef.model_validate_json(halt.model_dump_json())
+    assert decoded.issues == [first, second]
+    assert decoded.issues[0].message != decoded.issues[1].message
+    document_only = _gate(S.GateDecision.HALT, issues=[_issue(fact_ids=[])], count=0)
+    assert S.GateEvaluationRef.model_validate_json(document_only.model_dump_json()) == document_only
+    for legacy in (_gate(), halt, document_only):
+        assert S.GateEvaluationRef.model_validate_json(legacy.model_dump_json()) == legacy
+
+
+def test_b2_reason_shape_is_unchanged() -> None:
+    """REQ-VERIFY-01: preserve valid stored reason tokens, never normalize invalid tokens."""
+    for reason in ("fact_unverified", "multi_measurement_document", "future_reason_123"):
+        assert _issue(reason_code=reason).reason_code == reason
+    for reason in ("", "BAD reason", "UPPERCASE", "x" * 65):
+        with pytest.raises(ValidationError):
+            _issue(reason_code=reason)
+
+
+def test_b2_unrelated_state_bounds_are_unchanged() -> None:
+    """REQ-VERIFY-01: issue capacity does not widen other collection bounds."""
+
+    def max_length(model: type, name: str) -> int:
+        return next(
+            x.max_length for x in model.model_fields[name].metadata if hasattr(x, "max_length")
+        )
+
+    assert S.STATE_SCHEMA_VERSION == "1.0.0"
+    assert S.MAX_BLOCKING_FACTS == 40
+    assert S.MAX_FACTS == 40
+    assert S.MAX_SELECTED_DOCUMENTS == 5
+    assert S.MAX_MANIFEST_OBSERVATIONS == 20
+    assert S.MAX_MANIFEST_OMISSIONS == 20
+    assert S.MAX_HISTORY_OBSERVATIONS == 100
+    assert S.MAX_SELECTED_CURRENT == 6
+    assert S.MAX_OBSERVATIONS == 106
+    assert S.MAX_COMPARISONS == 12
+    assert S.MAX_MERGED_EXCLUSIONS == 200
+    assert S.MAX_PERSISTED_ITEMS == 12
+    assert S.MAX_PERSISTED_LINKS == 24
+    assert S.MAX_EXTRACTION_ATTEMPTS == 10
+    assert S.MAX_EVENTS == 40
+    assert S.MAX_PENDING_TASKS == 5
+    assert S.MAX_ERRORS == 10
+    assert max_length(S.GateEvaluationRef, "issues") == 220
+    assert max_length(S.GateIssueRef, "fact_ids") == 40
+    assert max_length(S.GateEvaluationRef, "historical_excluded_vi002_ids") == 40
+    assert max_length(S.EvaluableEvidenceRef, "historical_excluded_vi002_ids") == 40
+    assert max_length(S.SelectedSourceManifest, "omissions") == 20
+    assert max_length(S.SelectedSourceManifest, "omission_document_ids") == 20
+    assert max_length(S.SelectedSourceManifest, "observation_ids") == 20
+    assert max_length(S.SelectedSourceManifest, "document_ids") == 5
+    assert max_length(S.EvaluableEvidenceRef, "selected_observation_ids") == 6
+    assert max_length(S.SharedGraphState, "verification_issues") == 20
+    assert max_length(S.VerificationIssue, "fact_ids") == 8
+    assert max_length(S.VerificationIssue, "evidence") == 8
+    assert max_length(S.SharedGraphState, "observations") == 106
+    assert max_length(S.SharedGraphState, "comparisons") == 12
+    assert max_length(S.SharedGraphState, "evidence_exclusions") == 200
+    assert max_length(S.SharedGraphState, "extraction_facts") == 40
+    assert max_length(S.SharedGraphState, "verified_facts") == 40
+    assert max_length(S.SharedGraphState, "events") == 40
+    assert max_length(S.SharedGraphState, "errors") == 10
+    assert max_length(S.SharedGraphState, "pending_tasks") == 5
+    with pytest.raises(ValidationError):
+        _issue(fact_ids=[f"deadbeef-0000-4000-8000-{i:012d}" for i in range(41)])
+
+
+def test_b2_migrated_f0_f1_119_issue_witness(engine, tmp_path) -> None:
+    """REQ-VERIFY-01: real F0/F1 with scripted synthetic source drift, not ingestion."""
+    from app.core.enums import IssueType
+    from app.db.models import ExtractedFact, Patient, RunGateBlocker, RunGateEvaluation
+    from app.services.documents.issues import render_message
+    from app.services.p5_run_foundation import create_run_foundation
+    from app.services.p5_run_gate import (
+        RunGateIssue,
+        RunGateReceipt,
+        evaluate_run_verification_gate,
+    )
+
+    db = _seed_session(engine)
+    clock = datetime(2026, 11, 14, 12, tzinfo=UTC)
+    try:
+        patient = db.execute(
+            select(Patient).where(Patient.external_ref == "DEMO-A-001")
+        ).scalar_one()
+        doctor = _doctor(db)
+        docs = sorted(
+            (
+                _add_verified_document(db, patient_id=patient.id, root=tmp_path, label=label)
+                for label in ("b2-first", "b2-second")
+            ),
+            key=lambda doc: doc.id,
+        )
+        first, second = docs
+        second_facts = list(
+            db.scalars(select(ExtractedFact).where(ExtractedFact.document_id == second.id))
+        )
+        for fact in second_facts:
+            if fact.field_name == "test_name":
+                fact.normalized_value = "glucose"
+            elif fact.field_name == "value":
+                fact.normalized_value = "105"
+                fact.unit = "mg/dL"
+        db.commit()
+        started = create_run_foundation(
+            db,
+            principal=doctor,
+            patient_id=patient.id,
+            document_ids=tuple(doc.id for doc in docs),
+            observation_ids=(),
+            omissions=(),
+            client_request_id="p5-b2-synthetic-start",
+            as_of_utc=clock,
+        )
+        db.commit()
+        # Scripted post-F0 source drift mirrors the B1 test fixture. No real OCR or
+        # doctor verification is performed. F1, not the test, creates the receipt.
+        pending = list(
+            db.scalars(select(ExtractedFact).where(ExtractedFact.document_id == first.id))
+        )
+        for fact in pending:
+            fact.verification_status = "pending"
+        for _ in range(35):
+            fact = ExtractedFact(
+                document_id=first.id,
+                patient_id=patient.id,
+                field_name="unit",
+                raw_text="mg/dL",
+                normalized_value="mg/dL",
+                page_index=0,
+                char_start=0,
+                char_end=5,
+                verification_status="pending",
+                created_at="2026-06-14T08:00:00Z",
+            )
+            db.add(fact)
+            pending.append(fact)
+        for fact in pending:
+            fact.quality_flags = '["ambiguous_date", "low_confidence", "source_conflict"]'
+        db.commit()
+        _add_checkin(
+            db,
+            observation_id="e0000000-0000-4000-8000-000000000001",
+            patient_id=patient.id,
+            measure="glucose",
+            value=106,
+            unit="mg/dL",
+            measured_at="2026-10-20T00:00:00Z",
+            source="seed_fixture",
+        )
+        assert len(pending) == 39
+        value_fact = next(fact for fact in second_facts if fact.field_name == "value")
+        expected = {
+            RunGateIssue(kind, reason, first.id, (fact.id,), render_message(IssueType(kind)))
+            for fact in pending
+            for kind, reason in (
+                ("VI-003", "date_ambiguous"),
+                ("VI-005", "value_unreadable"),
+                ("VI-006", "source_conflict_at_intake"),
+            )
+        }
+        expected.add(
+            RunGateIssue(
+                "VI-002",
+                "fact_unverified",
+                first.id,
+                tuple(sorted(fact.id for fact in pending)),
+                render_message(IssueType.VI_002, count=39),
+            )
+        )
+        expected.add(
+            RunGateIssue(
+                "VI-006",
+                "source_conflict_at_intake",
+                second.id,
+                (value_fact.id,),
+                render_message(IssueType.VI_006, measure_type="glucose"),
+            )
+        )
+        with Session(engine) as gate_db:
+            receipt = evaluate_run_verification_gate(
+                gate_db,
+                principal=doctor,
+                run_id=started.run_id,
+                validation_clock=clock,
+                upload_root=str(tmp_path),
+            )
+        assert isinstance(receipt, RunGateReceipt)
+        assert receipt.decision == "unavailable"
+        assert len(receipt.issues) == len(expected) == 119
+        assert receipt.blocking_fact_count == 40
+        assert receipt.issues == tuple(sorted(expected))
+        assert {fact for issue in receipt.issues for fact in issue.fact_ids} == {
+            *(fact.id for fact in pending),
+            value_fact.id,
+        }
+        with Session(engine) as gate_db:
+            replay = evaluate_run_verification_gate(
+                gate_db,
+                principal=doctor,
+                run_id=started.run_id,
+                validation_clock=clock,
+                upload_root=str(tmp_path),
+            )
+            assert replay.replayed and replay.issues == receipt.issues
+            row = gate_db.scalar(
+                select(RunGateEvaluation).where(RunGateEvaluation.workflow_run_id == started.run_id)
+            )
+            assert row is not None and row.blocking_fact_count == 40
+            rows = list(
+                gate_db.scalars(
+                    select(RunGateBlocker).where(RunGateBlocker.gate_evaluation_id == row.id)
+                )
+            )
+            assert len(rows) == 119
+        ref = S.GateEvaluationRef(
+            run_id=receipt.run_id,
+            patient_id=receipt.patient_id,
+            doctor_id=receipt.doctor_id,
+            gate_version=receipt.gate_version,
+            input_fingerprint_sha256=receipt.input_fingerprint_sha256,
+            decision=S.GateDecision(receipt.decision),
+            issues=[
+                S.GateIssueRef(
+                    issue_type=S.IssueType(issue.issue_type),
+                    reason_code=issue.reason_code,
+                    document_id=issue.document_id,
+                    fact_ids=list(issue.fact_ids),
+                    message=issue.message,
+                )
+                for issue in receipt.issues
+            ],
+            historical_excluded_vi002_ids=list(receipt.historical_excluded_vi002_ids),
+            blocking_fact_count=receipt.blocking_fact_count,
+            unavailable_reason=S.GateUnavailableReason(receipt.unavailable_reason),
+            replayed=receipt.replayed,
+        )
+        decoded = S.GateEvaluationRef.model_validate_json(ref.model_dump_json())
+        assert [
+            (
+                issue.issue_type.value,
+                issue.reason_code,
+                issue.document_id,
+                tuple(issue.fact_ids),
+                issue.message,
+            )
+            for issue in decoded.issues
+        ] == [
+            (issue.issue_type, issue.reason_code, issue.document_id, issue.fact_ids, issue.message)
+            for issue in receipt.issues
+        ]
+        assert decoded.gate_evaluation_id is None
+        assert decoded.runtime_evaluable is False
+    finally:
+        db.close()
+
+
+def test_b2_migrated_f1_message_multiplicity(engine, tmp_path) -> None:
+    """REQ-VERIFY-01: real F1 duplicate persisted keys retain distinct messages."""
+    from collections import Counter
+
+    from app.db.models import ExtractedFact, Patient, RunGateBlocker, RunGateEvaluation
+    from app.services.p5_run_foundation import create_run_foundation
+    from app.services.p5_run_gate import evaluate_run_verification_gate
+
+    db = _seed_session(engine)
+    clock = datetime(2026, 11, 14, 12, tzinfo=UTC)
+    try:
+        patient = db.execute(
+            select(Patient).where(Patient.external_ref == "DEMO-A-001")
+        ).scalar_one()
+        doctor = _doctor(db)
+        doc = _add_verified_document(db, patient_id=patient.id, root=tmp_path, label="b2-message")
+        started = create_run_foundation(
+            db,
+            principal=doctor,
+            patient_id=patient.id,
+            document_ids=(doc.id,),
+            observation_ids=(),
+            omissions=(),
+            client_request_id="b2-message-witness",
+            as_of_utc=clock,
+        )
+        db.commit()
+        facts = list(db.scalars(select(ExtractedFact).where(ExtractedFact.document_id == doc.id)))
+        for fact in facts:
+            if fact.field_name == "test_name":
+                fact.normalized_value = "glucose"
+            elif fact.field_name == "value":
+                fact.normalized_value = "105"
+                fact.unit = "mg/dL"
+                fact.quality_flags = '["source_conflict"]'
+        db.commit()
+        _add_checkin(
+            db,
+            observation_id="e0000000-0000-4000-8000-000000000002",
+            patient_id=patient.id,
+            measure="glucose",
+            value=106,
+            unit="mg/dL",
+            measured_at="2026-10-20T00:00:00Z",
+            source="seed_fixture",
+        )
+        with Session(engine) as gate_db:
+            receipt = evaluate_run_verification_gate(
+                gate_db,
+                principal=doctor,
+                run_id=started.run_id,
+                validation_clock=clock,
+                upload_root=str(tmp_path),
+            )
+        assert receipt.decision == "halt"
+        assert receipt.blocking_fact_count == 1
+        assert len(receipt.issues) == 2
+        refs = [
+            S.GateIssueRef(
+                issue_type=S.IssueType(issue.issue_type),
+                reason_code=issue.reason_code,
+                document_id=issue.document_id,
+                fact_ids=list(issue.fact_ids),
+                message=issue.message,
+            )
+            for issue in receipt.issues
+        ]
+        assert refs[0].semantic_key() == refs[1].semantic_key()
+        assert refs[0].message != refs[1].message
+        ref = S.GateEvaluationRef(
+            run_id=receipt.run_id,
+            patient_id=receipt.patient_id,
+            doctor_id=receipt.doctor_id,
+            gate_version=receipt.gate_version,
+            input_fingerprint_sha256=receipt.input_fingerprint_sha256,
+            decision=S.GateDecision.HALT,
+            issues=refs,
+            blocking_fact_count=1,
+            replayed=False,
+        )
+        assert S.GateEvaluationRef.model_validate_json(ref.model_dump_json()).issues == refs
+        with Session(engine) as gate_db:
+            replay = evaluate_run_verification_gate(
+                gate_db,
+                principal=doctor,
+                run_id=started.run_id,
+                validation_clock=clock,
+                upload_root=str(tmp_path),
+            )
+            assert replay.replayed and replay.issues == receipt.issues
+            row = gate_db.scalar(
+                select(RunGateEvaluation).where(RunGateEvaluation.workflow_run_id == started.run_id)
+            )
+            blockers = list(
+                gate_db.scalars(
+                    select(RunGateBlocker).where(RunGateBlocker.gate_evaluation_id == row.id)
+                )
+            )
+            actual = Counter(
+                (b.issue_type, b.reason_code, b.document_id, tuple(json.loads(b.fact_ids)))
+                for b in blockers
+            )
+            expected = Counter(
+                (i.issue_type, i.reason_code, i.document_id, i.fact_ids) for i in receipt.issues
+            )
+            assert actual == expected and list(actual.values()) == [2]
+    finally:
+        db.close()
