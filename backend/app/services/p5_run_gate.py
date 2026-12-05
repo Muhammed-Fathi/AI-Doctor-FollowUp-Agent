@@ -100,6 +100,27 @@ class RunGateReceipt:
     runtime_evaluable: bool = field(default=False, init=False)
 
 
+@dataclass(frozen=True, slots=True)
+class RunGateOverflowRefusal:
+    """Fresh F1 evidence cannot fit the unchanged persisted count constraint.
+
+    Bounded identity/count metadata only, not a gate decision or a receipt.
+    No blocker payload, source text, persisted ID, replay claim or runtime token.
+    Only the public F1 boundary owns rollback; locked F2 inspection never returns
+    this type and must leave its caller-owned transaction untouched.
+    """
+
+    run_id: str
+    input_fingerprint_sha256: str
+    blocking_fact_count: int
+    gate_version: str = field(default=GATE_VERSION, init=False)
+    reason_code: Literal["too_many_blocking_facts"] = field(
+        default="too_many_blocking_facts", init=False
+    )
+    max_blocking_facts: int = field(default=MAX_GATE_FACTS, init=False)
+    persistable: Literal[False] = field(default=False, init=False)
+
+
 def _sha(payload: object) -> str:
     stable = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(stable.encode("utf-8")).hexdigest()
@@ -203,7 +224,7 @@ def _evaluate_locked(
     at: datetime,
     upload_root: str,
     require_existing: bool = False,
-) -> RunGateReceipt:
+) -> RunGateReceipt | RunGateOverflowRefusal:
     run = db.get(WorkflowRun, run_id)
     if run is None:
         raise ApiError(404, ErrorCode.NOT_FOUND, "Run is unavailable.")
@@ -802,6 +823,16 @@ def _evaluate_locked(
             409, ErrorCode.VALIDATION, "No current persisted F1 gate evidence is available."
         )
 
+    # Preserve historical equality/collision priority and F2's receipt-only
+    # rejection above. Fresh overflow cannot be represented by the unchanged
+    # schema; refuse before constructing any evaluation, blocker or audit row.
+    if blocking_count > MAX_GATE_FACTS:
+        return RunGateOverflowRefusal(
+            run_id=run.id,
+            input_fingerprint_sha256=fingerprint,
+            blocking_fact_count=blocking_count,
+        )
+
     evaluation = RunGateEvaluation(
         id=new_uuid(),
         workflow_run_id=run.id,
@@ -879,6 +910,12 @@ def inspect_current_run_gate_locked(
         upload_root=upload_root,
         require_existing=True,
     )
+    # Defensive narrowing: require_existing rejects before fresh refusal.
+    # Never let a non-persistable F1 result cross this receipt-only boundary.
+    if not isinstance(result, RunGateReceipt):
+        raise ApiError(
+            409, ErrorCode.VALIDATION, "No current persisted F1 gate evidence is available."
+        )
     if result.decision != "proceed" or result.issues or result.unavailable_reason:
         raise ApiError(409, ErrorCode.VALIDATION, "Current F1 gate is not eligible.")
     return result
@@ -891,11 +928,12 @@ def evaluate_run_verification_gate(
     run_id: str,
     validation_clock: datetime,
     upload_root: str,
-) -> RunGateReceipt:
+) -> RunGateReceipt | RunGateOverflowRefusal:
     """Own a SQLite IMMEDIATE transaction and commit only typed F1 gate evidence.
 
     A fresh, clean Session is required; no caller transaction or unreviewed
     autoflush is permitted. Lock acquisition failure never claims PROCEED.
+    A fresh overflow returns a separate non-persistable refusal after rollback.
     """
     if not isinstance(principal, Principal):
         raise ApiError(403, ErrorCode.FORBIDDEN, "Authenticated doctor required.")
@@ -918,7 +956,10 @@ def evaluate_run_verification_gate(
         result = _evaluate_locked(
             db, principal=principal, run_id=run_id, at=clock, upload_root=upload_root
         )
-        db.commit()
+        if isinstance(result, RunGateOverflowRefusal):
+            db.rollback()
+        else:
+            db.commit()
         return result
     except Exception:
         db.rollback()
@@ -928,6 +969,7 @@ def evaluate_run_verification_gate(
 __all__ = [
     "GATE_VERSION",
     "RunGateIssue",
+    "RunGateOverflowRefusal",
     "RunGateReceipt",
     "evaluate_run_verification_gate",
     "inspect_current_run_gate_locked",

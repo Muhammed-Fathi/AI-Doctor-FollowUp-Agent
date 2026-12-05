@@ -253,3 +253,111 @@ ACADEMIC / SYNTHETIC DATA ONLY - NOT FOR CLINICAL USE.
 - **Explicit owner decision:** [OWNER-ACCEPT-P5-S2-A1, comment 7207340642](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/50#issuecomment-7207340642), posted by `Muhammed-Fathi` at 2026-11-27T01:30:22Z, accepts the bounded dependency adoption and package-discovery correction reviewed at `2cf593d370008e3023e4a6c8f81e075c2620edb0`. This records the owner's decision; it is not agent self-approval.
 - **Evidence reuse:** owner explicitly authorizes reuse of the reviewed A0 Windows and non-editable wheel evidence for the unchanged exact implementation artifacts, application source and tests. Windows A0: 1522 passed, 4 skipped; skip identities not recorded. No fresh A1 Windows or non-editable wheel execution is claimed. Hosted CI uses editable installation. Prior exact-head push and PR runs 45920018408 and 45920025737 succeeded on the reviewed head; new documentation-head CI must be verified before merge.
 - **Boundary:** S2-A1 only; owner acceptance recorded, final integration pending owner-controlled merge after verification of this record and final exact-head CI. S2-B/C/D remain NOT_STARTED and unauthorized; P5 remains IN_REVIEW / NOT_ACCEPTED. No runtime activation, application source change, dependency change, migration, test or guard change, or agent-controlled merge. Issue #14 and all remaining proof obligations stay open. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## 20. P5-S2-B1-A-prime bounded implementation candidate (2026-12-05)
+
+### 20.1 Authority, identity and exact scope
+
+Owner [comment 7435151250](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7435151250), marker `OWNER-AUTHORIZE-P5-S2-B1-A-PRIME`, was verified live through GitHub: `Muhammed-Fathi`, author association OWNER, created/updated `2026-12-05T08:47:27Z`. Authorization was appended to `PHASE_PROGRESS.md` **before service implementation**. Entry main, local HEAD and clean worktree were verified at `91bbca728273b676f9669e3c39c597c44257849b`, tree `7f6fc8c5952e6030d0cfea3fbf246843b48c97ec`. Live reviewer PR #49 and its separate branch remain at `35548aab889de6b17c3b3528f3d960ac03cfaf9a`; proof-register §§22–24 were read. AGENTS, master plan, progress and this report were consulted; historical phase statements do not override the subsequent explicit bounded authorization.
+
+Arena branch mapping: requested `feat/p5-s2-b1-overflow` → required session branch **`arena/f6dfab48-ai-doctor-followup-agent`**, branched from the exact accepted main above. No reviewer branch reuse, branch switch, main modification or history rewrite. Candidate commit/tree and exact-head CI links are published in the separate draft PR and final handoff rather than attempting a self-referential commit hash in this file.
+
+Exact changed paths (only these four):
+
+1. `backend/app/services/p5_run_gate.py`
+2. `backend/tests/p5/test_p5_run_gate.py`
+3. `docs/phase-reports/PHASE_5_REPORT.md` — append-only
+4. `docs/roadmap/PHASE_PROGRESS.md` — append-only
+
+### 20.2 Implementation and preserved boundaries
+
+- Added frozen, slotted, distinct **`RunGateOverflowRefusal`**, not a receipt subclass. Only bounded metadata: persisted run identity, existing input fingerprint, truthful distinct blocking-fact count, unchanged gate version, fixed refusal reason `too_many_blocking_facts`, fixed maximum 40, and `persistable=False`. No source text, blocker list, patient/doctor payload, new evaluation ID, gate decision, replay flag, gate-evaluated claim or runtime token.
+- Fresh count >40 refuses **after** the complete original replay comparison (including semantic collision priority) and **after** `require_existing` rejection, **before** constructing any evaluation/blocker/audit row. The existing count computation and unavailable-reason precedence are unchanged. Selected-fact overflow is not equated with blocking-fact overflow.
+- Public F1 now returns receipt-or-refusal and explicitly **rolls back**, never commits, a refusal. Exception rollback behavior is unchanged. No IntegrityError catch was added.
+- Locked inspection remains annotated receipt-only with explicit defensive narrowing. `require_existing=True` cannot reach the fresh-refusal branch: a matching historical row returns its original receipt or raises conflict; absent matching evidence raises the existing typed 409 first. Inspection neither commits nor rolls back its caller's transaction. The outer F2 service still rolls back only its own fresh transaction in its existing `finally` block.
+- `GATE_VERSION=1.0.0`, snapshot construction/fingerprint, stable key, replay equality, sorted blocker semantics, historical omissions, database constraints and F2 service are unchanged. Legitimate historical unavailable receipts at counts 37 and 40 replay with full receipt equality except `replayed=True`. No legal persisted count=41 is asserted.
+
+### 20.3 Real call graph and regression evidence
+
+Source inspection (`rg`/`sed` over actual application entry points) confirms:
+
+- Public F1 `evaluate_run_verification_gate` → `_evaluate_locked` (fresh transaction ownership); no application runtime caller of public F1 currently exists. Test entry points are not runtime activation.
+- `build_run_evaluable_review_evidence` → `_projection` → `inspect_current_run_gate_locked` (initial and final recheck) → `_evaluate_locked(require_existing=True)`.
+- `build_p4_run_bound_review_input_preview` → public F2, plus `_policy_projection_locked` → locked gate, then public F2 recheck.
+- `persist_run_review_items` → `_persist_run_review_items_pinned` → public F2 and preview, plus its locked initial/final/replay gate rechecks. RB4 is the unchanged genuine run-backed acceptance suite over F0/F1/F2/RB1/RB3, not a new production service.
+
+Twenty new collected cases are confined to the authorized F1 test module. All use actual service entry points and the existing `engine` fixture migrated through revision `0008_p4_rb3_review_persistence`; no mocked count, limit, evaluator or service result. Synthetic valid two-document F0 manifests are created first, followed by disclosed source drift: 36/39/40 pending first-document facts, with shared-fact quality blockers, and a genuine second-document same-day conflict. This reaches actual distinct blocking counts 37/40/41 through the unchanged second conflict pass even when the first pass's selected-fact limit stops earlier. UUID generation order is not assumed: documents are sorted by their actual persisted IDs before selecting the drift target. These fixtures are scripted synthetic evidence, not ingestion/OCR or human verification.
+
+| Requirement | Executable evidence in `test_p5_run_gate.py` |
+|---|---|
+| Exactly 40; no clamping or blocker truncation | `test_b1_exact_40_persists_without_clamping_or_blocker_truncation` |
+| Fresh 41; repeated equality; frozen type and bounded metadata; F1 rollback, no commit or DML | `test_b1_fresh_41_refuses_repeatably_and_f1_rolls_back` (real SQL statement spy, transaction events, fresh-session table counts) |
+| Concurrent invocation; truthful count and no durable effects | `test_b1_concurrent_41_refusals_leave_no_persistence` (two sessions/threads, barrier, equal refusals) |
+| Legal historical 37/40 replay; shared-fact cardinality, ordering, unchanged reasons | `test_b1_legal_historical_unavailable_replay[37/40]`; also executed successfully against the unchanged accepted service before implementation |
+| Document-only blockers contribute zero facts | `test_b1_document_only_blocker_does_not_count_as_a_fact` |
+| Unchanged unavailable precedence; selected overflow without blocking overflow remains a receipt | Historical reasons `invalid_quality_flags` / `too_many_selected_facts`; `test_b1_selected_fact_overflow_without_blocking_overflow_keeps_receipt`; original missing-source/quality/scope tests unchanged |
+| Historical semantic collision before refusal or F2 rejection | `test_b1_semantic_collision_has_priority_over_fresh_refusal[False/True]`: extra blocker on legal 40 receipt, or schema-legal inconsistent count-40 row at overflow's exact stable key; public F1 and locked inspection both raise existing IDEMPOTENCY_CONFLICT |
+| `require_existing` never returns refusal, no caller-owned rollback | `test_b1_require_existing_rejects_without_refusal_or_caller_rollback[False/True]`: real caller DML sentinel, unchanged total_changes, transaction events, retained lock and explicit caller rollback |
+| F2/preview/RB3 no proceed or writes on missing, overflow or stale prior proceed | Nine `test_b1_downstream_cannot_proceed_or_write_without_receipt` cases across three actual entry points and three scenarios; exact existing 409 asserted |
+| Downstream RB3/RB4 compatibility | Entire unchanged P4 suite, including RB3, migration guards and RB4 genuine-run GOLD cases, executed with P5 (685 passed) |
+
+Refusal, rejection and collision tests compare **all 24 table row counts**, including `run_gate_evaluation`, `run_gate_blocker`, `audit_event` and downstream review persistence, before/after. This proves zero persistence deltas; the F1 SQL spy also verifies no INSERT/UPDATE/DELETE/REPLACE attempt. The locked inspection test verifies no extra DML through SQLite total_changes. No required regression needed another path. No test was skipped, deleted, disabled, weakened or excluded from the full run; all original test bodies remain unchanged.
+
+### 20.4 Executed commands and actual results
+
+**Environment:** Linux CPython **3.11.2**, not the supported 3.12 baseline. All local results below are **supplementary only**, not 3.12 acceptance evidence. `command -v` and `/usr/bin/python*` found no 3.12. Attempted `curl -L --fail --max-time 45 https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz -o /tmp/python312.tar.gz` failed with curl exit **35**, SSL connection to blocked `release-assets.githubusercontent.com`. No dependency declaration or lock was changed.
+
+| Exact command (repository root) | Actual exit / result |
+|---|---|
+| `python -m venv .venv` | 0 |
+| `.venv/bin/python -m pip install --require-hashes --no-deps -r requirements/requirements-dev.lock` | 0; 65 Linux-applicable pins installed; 2 platform-excluded markers ignored |
+| `.venv/bin/python -m pip check` | 0; no broken requirements |
+| `.venv/bin/python -m pytest -o addopts='' --collect-only -q` | 0 both before and after; 1526 → 1546, exact counts below |
+| `.venv/bin/python -m pytest backend/tests/p5/test_p5_run_gate.py -k 'b1_legal or b1_exact or b1_document' -rA` | **Before service edits:** 0, 4 passed / 36 deselected; both legal historical unavailable cases passed against accepted service |
+| `.venv/bin/python -m pytest backend/tests/p5/test_p5_run_gate.py -k b1_fresh_41 --tb=short` | **Before service edits:** 1, reproduced original CHECK failure `ck_run_gate_evaluation_block_count` on attempted count=41 INSERT |
+| `.venv/bin/python -m pytest backend/tests/p5/test_p5_run_gate.py -k b1 --tb=short` | After initial test-code corrections: 0, 16 passed / 24 deselected (before the final four cases were added) |
+| `.venv/bin/python -m pytest backend/tests/p5/test_p5_run_gate.py --tb=short` | Final source/test tree: 0, **44 passed / 0 failed / 0 skipped**, 13.61 s |
+| `.venv/bin/python -m pytest backend/tests/p4 backend/tests/p5 --tb=short` | 0, **685 passed / 0 failed / 0 skipped**, 79.76 s; all P4 tests unchanged |
+| `.venv/bin/python -m pytest backend/tests --tb=short` | **1**, **1545 passed / 1 failed / 0 skipped**, 215.93 s; exact D-09 failure below, NOT a green backend run |
+| `.venv/bin/python -m ruff check .` | 0, all checks passed |
+| `.venv/bin/python -m ruff format --check .` | 0, 151 files already formatted |
+| `.venv/bin/python -m alembic -c backend/migrations/alembic.ini -x database_url=sqlite:////tmp/b1-migration-smoke.db upgrade head` | 0 (initial and reupgrade) |
+| `.venv/bin/python -m alembic -c backend/migrations/alembic.ini -x database_url=sqlite:////tmp/b1-migration-smoke.db downgrade base` | 0 |
+| `.venv/bin/python scripts/python/check_alembic_smoke.py /tmp/b1-migration-smoke.db` | 0; head `0008_p4_rb3_review_persistence`, 24 tables including Alembic bookkeeping |
+| `.venv/bin/python scripts/python/check_openapi.py` | 0; 17 paths / 18 operations / 43 schemas |
+| `.venv/bin/python scripts/python/scan_repository.py` | 0; 306 tracked files, 7 secret patterns, 4 claim patterns |
+| `.venv/bin/python -m pytest backend/tests/test_safety_guards.py backend/tests/test_openapi.py backend/tests/p2/test_p2_scope_guards.py --tb=short` | 0; 117 passed |
+| `git diff --check` | 0 |
+
+Development failures are not acceptance evidence: the first baseline four-case run had 1 failed / 3 passed because the new test fixture overwrote the same shared-fact quality flags it intended to assert; moving the invalid flag to a different fact fixed the fixture before the recorded 4-pass baseline run. First implementation B1 run had 10 failed / 6 passed because new tests used nonexistent `ApiError.message`; corrected to the actual `detail` attribute without weakening assertions. Initial Ruff check found unsorted `__all__`; corrected with Ruff. Subsequent checks above passed except the explicitly retained D-09 failure.
+
+### 20.5 Measured collection, preserved nodes and unresolved D-09
+
+| Suite | Accepted / remeasured baseline | Candidate |
+|---|---:|---:|
+| Whole backend | 1526 | **1546** |
+| P2 | 284 | 284 |
+| P3 | 443 | 443 |
+| P4 | 379 | 379 |
+| P5 | 286 | **306** |
+| Other | 134 | 134 |
+
+Node-by-node comparison of the two real `--collect-only` outputs: **zero removed original node IDs**, 20 added, all in the authorized F1 module. SHA-256 of lexically sorted node IDs joined with newline and final newline: baseline `50f00edb9a2fa74606611af40b636c33161c6b0693f6c9976072f6522e8a00be`; candidate `7c8ea1ae852a82682d13e31ca3f7e1cb592544847a565be68424a2b15bbb2031`.
+
+Full-backend sole failure, exit 1:
+
+```text
+FAILED backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes
+AssertionError: handoff should quote the whole-backend collection 1546
+1 failed, 1545 passed in 215.93s
+```
+
+**D-09 decision required:** separately authorize append-only modification of **`docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md`** to record the actual measured literal pairing **`**1546 collected**, of which **443** are the P3 suite`**. This fifth path is NOT changed or implicitly authorized here. No collection guard was modified or suppressed. If supported-platform collection differs, remeasure and obtain authorization for that actual pairing instead. This draft is blocked, not accepted.
+
+### 20.6 Publication, limitations, safety and rollback
+
+- Publish on a separate **draft** PR targeting main; exact-head GitHub Actions Python 3.12 and Node 22 checks are tracked on that PR. CI had not yet run when this local evidence section was written; its later status must not be inferred from local tests. A supported Python 3.12 run, independent Central Engineering review and owner Windows verification remain required. No Windows PowerShell, live OCR/Tesseract, Ollama/LLM, GPU, browser or non-editable wheel verification was executed here. No A0/A1 campaign or design review was repeated. Frontend files are untouched; local frontend checks were not run.
+- This change does not close B2–B5, C, D, issue-cardinality bounds, reset/transaction-authority or durable-audit obligations. No new graph/runtime/LLM/API capability, migration, dependency, clinical threshold, task, notification, real-data processing or external communication. Synthetic source drift is deliberately allowed only in disposable fixtures to exercise refusal. No diagnosis, prescribing, clinical interpretation, real messaging, autonomous approval or claim of clinical validation is introduced.
+- Rollback: do not merge this draft. If an owner later integrates the candidate, revert its implementation commit through a separately reviewed PR; the old overflow CHECK failure would return. No migration or persistent-data rollback is needed. Disposable smoke/pytest databases are not tracked. Do not rewrite history, modify main directly or delete audit/receipt rows.
+- Owner/reviewer checklist: [ ] independently review source and real migrated regressions; [ ] explicitly decide D-09 **1546 / 443** and the fifth-path authorization; [ ] verify supported Python 3.12 exact-head CI; [ ] owner Windows verification; [ ] Central Engineering review before any subsequent implementation. Issue [#14](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/issues/14) remains OPEN. No merge, auto-merge, self-approval or phase acceptance.
+- **P5-S2-B1-A-prime = IMPLEMENTED_REVIEW_REQUIRED; `P5=IN_REVIEW_NOT_ACCEPTED`.** B2–B5/C/D remain unimplemented. P4 remains CONDITIONALLY_ACCEPTED_SYNTHETIC; GOLD-EX-11 FAIL / NOT PROVEN; RB3-75..77 deferred; DR-006 persistence prohibited; runtime demo policy unapproved/inactive. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**

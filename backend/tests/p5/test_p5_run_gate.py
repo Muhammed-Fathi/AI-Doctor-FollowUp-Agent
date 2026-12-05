@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import FrozenInstanceError, asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier
 
 import pytest
 from alembic import command
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import event, func, inspect, select, text
 from sqlalchemy.exc import DatabaseError
 from sqlalchemy.orm import Session
 
 from app.core.enums import Role
-from app.core.errors import ApiError
+from app.core.errors import ApiError, ErrorCode
 from app.core.paths import REPO_ROOT
 from app.core.policies import Principal
 from app.db.models import (
@@ -33,9 +35,17 @@ from app.db.models import (
     VerificationIssue,
     WorkflowRun,
 )
+from app.services.p4_rb3_review_persistence import persist_run_review_items
 from app.services.p4_recovery_selection_candidate import CandidateDoctorOmission
+from app.services.p4_run_bound_preview import build_p4_run_bound_review_input_preview
+from app.services.p5_evidence_bridge import build_run_evaluable_review_evidence
 from app.services.p5_run_foundation import create_run_foundation
-from app.services.p5_run_gate import evaluate_run_verification_gate
+from app.services.p5_run_gate import (
+    RunGateOverflowRefusal,
+    RunGateReceipt,
+    evaluate_run_verification_gate,
+    inspect_current_run_gate_locked,
+)
 from app.services.seed import seed_demo_data
 
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
@@ -596,3 +606,381 @@ def test_concurrent_gate_attempts_create_one_durable_evaluation(scoped, tmp_path
     assert first.input_fingerprint_sha256 == second.input_fingerprint_sha256
     db.expire_all()
     assert db.scalar(select(func.count()).select_from(RunGateEvaluation)) == 1
+
+
+# P5-S2-B1-A-prime: real migrated F0 manifests, then synthetic source drift.
+# No evaluator/count/limit mock: the second conflict pass adds a fact from a
+# document skipped by the first pass's existing total-selected-fact bound.
+def _b1_blocking_snapshot(scoped, root: Path, *, count: int, prior_gate: bool = False):
+    db, patient_id, doctor = scoped
+    documents = sorted(
+        (_doc(db, patient_id, root, label) for label in ("b1-a", "b1-b")),
+        key=lambda doc: doc.id,
+    )
+    started = create_run_foundation(
+        db,
+        principal=doctor,
+        patient_id=patient_id,
+        document_ids=tuple(doc.id for doc in documents),
+        observation_ids=(),
+        omissions=(),
+        client_request_id="b1-synthetic-start",
+        as_of_utc=CLOCK,
+    )
+    db.commit()
+    if prior_gate:
+        prior = _gate(db.get_bind(), doctor, started.run_id, root)
+        assert isinstance(prior, RunGateReceipt) and prior.decision == "proceed"
+    first, second = documents
+    facts = list(db.scalars(select(ExtractedFact).where(ExtractedFact.document_id == first.id)))
+    for fact in facts:
+        fact.verification_status = "pending"
+    for _ in range(count - 1 - len(facts)):
+        fact = ExtractedFact(
+            document_id=first.id,
+            patient_id=patient_id,
+            field_name="unit",
+            raw_text="mg/dL",
+            normalized_value="mg/dL",
+            page_index=0,
+            char_start=0,
+            char_end=5,
+            verification_status="pending",
+            created_at=AT,
+        )
+        db.add(fact)
+        facts.append(fact)
+    # Multiple issue identities intentionally share the same fact identity.
+    facts[0].quality_flags = '["ambiguous_date", "low_confidence"]'
+    if count == 37:
+        # A legitimate unavailable snapshot within the persisted count range.
+        facts[1].quality_flags = '["unsupported_future_quality_flag"]'
+    _conflicting_checkin(db, patient_id)
+    db.commit()
+    conflict_fact = db.scalar(
+        select(ExtractedFact.id).where(
+            ExtractedFact.document_id == second.id, ExtractedFact.field_name == "value"
+        )
+    )
+    return started.run_id, frozenset([fact.id for fact in facts] + [conflict_fact])
+
+
+def _b1_counts(engine) -> dict[str, int]:
+    """All durable tables, including gate/blocker/audit and downstream rows."""
+    with engine.connect() as connection:
+        return {
+            name: connection.exec_driver_sql(f'SELECT count(*) FROM "{name}"').scalar_one()
+            for name in sorted(inspect(connection).get_table_names())
+        }
+
+
+@pytest.mark.parametrize("count", [37, 40])
+def test_b1_legal_historical_unavailable_replay(scoped, tmp_path, engine, count):
+    """B1 history: also executed against exact accepted pre-change service."""
+    run_id, expected_facts = _b1_blocking_snapshot(scoped, tmp_path, count=count)
+    doctor = scoped[2]
+    first = _gate(engine, doctor, run_id, tmp_path)
+    assert first.decision == "unavailable"
+    assert first.unavailable_reason == (
+        "invalid_quality_flags" if count == 37 else "too_many_selected_facts"
+    )
+    assert first.blocking_fact_count == count
+    assert {fact for issue in first.issues for fact in issue.fact_ids} == expected_facts
+    assert first.issues == tuple(sorted(first.issues))
+    assert len([fact for issue in first.issues for fact in issue.fact_ids]) > count
+    before = _b1_counts(engine)
+    replay = _gate(engine, doctor, run_id, tmp_path)
+    assert replay.replayed is True
+    assert replay == replace(first, replayed=True)
+    assert _b1_counts(engine) == before
+    with Session(engine) as db:
+        persisted = db.scalar(select(RunGateEvaluation))
+        assert persisted.blocking_fact_count == count
+        assert persisted.unavailable_reason == first.unavailable_reason
+        assert persisted.gate_version == first.gate_version == "1.0.0"
+
+
+def test_b1_exact_40_persists_without_clamping_or_blocker_truncation(scoped, tmp_path, engine):
+    run_id, expected_facts = _b1_blocking_snapshot(scoped, tmp_path, count=40)
+    receipt = _gate(engine, scoped[2], run_id, tmp_path)
+    assert receipt.blocking_fact_count == 40
+    assert receipt.unavailable_reason == "too_many_selected_facts"
+    assert {fact for issue in receipt.issues for fact in issue.fact_ids} == expected_facts
+    with Session(engine) as db:
+        blockers = list(db.scalars(select(RunGateBlocker)))
+        assert len(blockers) == len(receipt.issues)
+        assert db.scalar(select(func.count()).select_from(RunGateEvaluation)) == 1
+
+
+def test_b1_document_only_blocker_does_not_count_as_a_fact(scoped, tmp_path, engine):
+    db, patient_id, doctor = scoped
+    doc = _doc(db, patient_id, tmp_path, "b1-document-only")
+    run_id = _start(db, patient_id, doctor, doc.id)
+    doc.document_patient_ref = "DEMO-B-001"
+    db.commit()
+    receipt = _gate(engine, doctor, run_id, tmp_path)
+    assert receipt.blocking_fact_count == 0
+    assert receipt.issues
+    assert all(issue.fact_ids == () for issue in receipt.issues)
+    assert any(issue.issue_type == "VI-004" for issue in receipt.issues)
+
+
+def test_b1_fresh_41_refuses_repeatably_and_f1_rolls_back(scoped, tmp_path, engine):
+    run_id, expected_facts = _b1_blocking_snapshot(scoped, tmp_path, count=41)
+    before = _b1_counts(engine)
+    statements = []
+
+    def record_sql(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement.lstrip().split()[0].upper())
+
+    event.listen(engine, "before_cursor_execute", record_sql)
+    try:
+        with Session(engine) as db:
+            first = evaluate_run_verification_gate(
+                db,
+                principal=scoped[2],
+                run_id=run_id,
+                validation_clock=CLOCK,
+                upload_root=str(tmp_path),
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", record_sql)
+    assert not {"INSERT", "UPDATE", "DELETE", "REPLACE"}.intersection(statements)
+    assert _b1_counts(engine) == before
+    with Session(engine) as db:
+        boundaries = []
+        event.listen(db, "after_rollback", lambda session: boundaries.append("rollback"))
+        event.listen(db, "after_commit", lambda session: boundaries.append("commit"))
+        first = evaluate_run_verification_gate(
+            db,
+            principal=scoped[2],
+            run_id=run_id,
+            validation_clock=CLOCK,
+            upload_root=str(tmp_path),
+        )
+        assert not db.in_transaction()
+        assert not db.new and not db.dirty and not db.deleted
+        assert boundaries == ["rollback"]
+    assert isinstance(first, RunGateOverflowRefusal)
+    assert not isinstance(first, RunGateReceipt)
+    assert first.blocking_fact_count == len(expected_facts) == 41
+    assert first.run_id == run_id and first.gate_version == "1.0.0"
+    assert first.reason_code == "too_many_blocking_facts"
+    assert first.max_blocking_facts == 40 and first.persistable is False
+    assert len(first.input_fingerprint_sha256) == 64
+    assert set(asdict(first)) == {
+        "run_id",
+        "gate_version",
+        "input_fingerprint_sha256",
+        "blocking_fact_count",
+        "reason_code",
+        "max_blocking_facts",
+        "persistable",
+    }
+    for forbidden in (
+        "decision",
+        "replayed",
+        "gate_evaluation_id",
+        "gate_evaluated",
+        "runtime_evaluable",
+        "issues",
+        "patient_id",
+        "doctor_id",
+        "unavailable_reason",
+    ):
+        assert not hasattr(first, forbidden)
+    with pytest.raises(FrozenInstanceError):
+        first.blocking_fact_count = 40
+    assert _b1_counts(engine) == before
+    assert _gate(engine, scoped[2], run_id, tmp_path) == first
+    assert _b1_counts(engine) == before
+
+
+def test_b1_concurrent_41_refusals_leave_no_persistence(scoped, tmp_path, engine):
+    run_id, expected_facts = _b1_blocking_snapshot(scoped, tmp_path, count=41)
+    before = _b1_counts(engine)
+    barrier = Barrier(2, timeout=10)
+
+    def attempt():
+        barrier.wait()
+        return _gate(engine, scoped[2], run_id, tmp_path)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(attempt) for _ in range(2)]
+        first, second = [future.result(timeout=20) for future in futures]
+    assert isinstance(first, RunGateOverflowRefusal)
+    assert first == second and first.blocking_fact_count == len(expected_facts) == 41
+    assert _b1_counts(engine) == before
+
+
+@pytest.mark.parametrize("overflow", [False, True])
+def test_b1_require_existing_rejects_without_refusal_or_caller_rollback(
+    scoped, tmp_path, engine, overflow
+):
+    if overflow:
+        run_id, _ = _b1_blocking_snapshot(scoped, tmp_path, count=41)
+    else:
+        db, patient_id, doctor = scoped
+        doc = _doc(db, patient_id, tmp_path, "b1-missing-receipt")
+        run_id = _start(db, patient_id, doctor, doc.id)
+    before = _b1_counts(engine)
+    with Session(engine) as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        # Real caller-owned DML must survive the locked inspection's rejection.
+        patient = db.get(Patient, scoped[1])
+        original = patient.display_name
+        patient.display_name = "Synthetic B1 transaction sentinel"
+        db.flush()
+        changes = db.connection().exec_driver_sql("SELECT total_changes()").scalar_one()
+        boundaries = []
+        event.listen(db, "after_rollback", lambda session: boundaries.append("rollback"))
+        event.listen(db, "after_commit", lambda session: boundaries.append("commit"))
+        with pytest.raises(ApiError) as error:
+            inspect_current_run_gate_locked(
+                db, principal=scoped[2], run_id=run_id, at=CLOCK, upload_root=str(tmp_path)
+            )
+        assert error.value.status_code == 409
+        assert error.value.code == ErrorCode.VALIDATION
+        assert error.value.detail == "No current persisted F1 gate evidence is available."
+        assert db.in_transaction() and boundaries == []
+        assert db.connection().exec_driver_sql("SELECT total_changes()").scalar_one() == changes
+        assert db.get(Patient, scoped[1]).display_name == "Synthetic B1 transaction sentinel"
+        db.rollback()
+        assert db.get(Patient, scoped[1]).display_name == original
+    assert _b1_counts(engine) == before
+
+
+@pytest.mark.parametrize("scenario", ["missing", "overflow", "stale-proceed-overflow"])
+@pytest.mark.parametrize(
+    "entrypoint",
+    [
+        build_run_evaluable_review_evidence,
+        build_p4_run_bound_review_input_preview,
+        persist_run_review_items,
+    ],
+    ids=["F2", "RB1-preview", "RB3"],
+)
+def test_b1_downstream_cannot_proceed_or_write_without_receipt(
+    scoped, tmp_path, engine, scenario, entrypoint
+):
+    if scenario != "missing":
+        run_id, _ = _b1_blocking_snapshot(
+            scoped, tmp_path, count=41, prior_gate=scenario == "stale-proceed-overflow"
+        )
+    else:
+        db, patient_id, doctor = scoped
+        doc = _doc(db, patient_id, tmp_path, "b1-downstream-missing")
+        run_id = _start(db, patient_id, doctor, doc.id)
+    before = _b1_counts(engine)
+    if scenario != "missing":
+        assert isinstance(_gate(engine, scoped[2], run_id, tmp_path), RunGateOverflowRefusal)
+        assert _b1_counts(engine) == before
+    with Session(engine) as db:
+        with pytest.raises(ApiError) as error:
+            entrypoint(
+                db,
+                principal=scoped[2],
+                run_id=run_id,
+                validation_clock=CLOCK,
+                upload_root=str(tmp_path),
+            )
+        assert error.value.status_code == 409
+        assert error.value.code == ErrorCode.VALIDATION
+        assert error.value.detail == "No current persisted F1 gate evidence is available."
+        assert not db.in_transaction()
+    assert _b1_counts(engine) == before
+
+
+@pytest.mark.parametrize("overflow", [False, True])
+def test_b1_semantic_collision_has_priority_over_fresh_refusal(scoped, tmp_path, engine, overflow):
+    count = 41 if overflow else 40
+    run_id, _ = _b1_blocking_snapshot(scoped, tmp_path, count=count)
+    first = _gate(engine, scoped[2], run_id, tmp_path)
+    if overflow:
+        # An inconsistent but schema-legal historical row at this exact stable
+        # key: never disable the count CHECK or invent a legal persisted 41.
+        stable = hashlib.sha256(
+            json.dumps(
+                [run_id, first.input_fingerprint_sha256, "1.0.0"], separators=(",", ":")
+            ).encode()
+        ).hexdigest()
+        with Session(engine) as db:
+            db.add(
+                RunGateEvaluation(
+                    workflow_run_id=run_id,
+                    gate_version="1.0.0",
+                    input_fingerprint_sha256=first.input_fingerprint_sha256,
+                    idempotency_key=stable,
+                    decision="unavailable",
+                    unavailable_reason="too_many_blocking_facts",
+                    blocking_fact_count=40,
+                    historical_excluded_vi002_ids="[]",
+                    as_of_utc=CLOCK.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    evaluated_at=CLOCK.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                )
+            )
+            db.commit()
+    else:
+        with Session(engine) as db:
+            parent = db.scalar(select(RunGateEvaluation))
+            db.add(
+                RunGateBlocker(
+                    gate_evaluation_id=parent.id,
+                    issue_type="VI-004",
+                    reason_code="wrong_patient_document",
+                    fact_ids="[]",
+                )
+            )
+            db.commit()
+    before = _b1_counts(engine)
+    with pytest.raises(ApiError) as error:
+        _gate(engine, scoped[2], run_id, tmp_path)
+    assert error.value.status_code == 409
+    assert error.value.code == ErrorCode.IDEMPOTENCY_CONFLICT
+    assert error.value.detail == "Gate replay evidence changed."
+    assert _b1_counts(engine) == before
+    with Session(engine) as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        with pytest.raises(ApiError) as locked_error:
+            inspect_current_run_gate_locked(
+                db, principal=scoped[2], run_id=run_id, at=CLOCK, upload_root=str(tmp_path)
+            )
+        assert locked_error.value.code == ErrorCode.IDEMPOTENCY_CONFLICT
+        assert locked_error.value.detail == "Gate replay evidence changed."
+        assert db.in_transaction()
+        db.rollback()
+    assert _b1_counts(engine) == before
+
+
+def test_b1_selected_fact_overflow_without_blocking_overflow_keeps_receipt(
+    scoped, tmp_path, engine
+):
+    """B1 preserves unavailable precedence; input size is not blocker count."""
+    db, patient_id, doctor = scoped
+    doc = _doc(db, patient_id, tmp_path, "b1-selected-limit")
+    run_id = _start(db, patient_id, doctor, doc.id)
+    for _ in range(37):
+        db.add(
+            ExtractedFact(
+                document_id=doc.id,
+                patient_id=patient_id,
+                field_name="unit",
+                raw_text="mg/dL",
+                normalized_value="mg/dL",
+                page_index=0,
+                char_start=0,
+                char_end=5,
+                verification_status="pending",
+                created_at=AT,
+            )
+        )
+    # Earlier unavailable reason must still lose to the existing selected bound.
+    doc.document_patient_ref = "DEMO-B-001"
+    db.commit()
+    receipt = _gate(engine, doctor, run_id, tmp_path)
+    assert isinstance(receipt, RunGateReceipt)
+    assert receipt.decision == "unavailable"
+    assert receipt.unavailable_reason == "too_many_selected_facts"
+    assert receipt.blocking_fact_count == 0
+    assert receipt.issues and all(not issue.fact_ids for issue in receipt.issues)
+    assert _gate(engine, doctor, run_id, tmp_path) == replace(receipt, replayed=True)
