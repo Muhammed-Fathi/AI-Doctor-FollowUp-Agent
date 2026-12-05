@@ -2068,3 +2068,10 @@ As reviewed by Central Engineering, the owner executed Windows build 22621 / Pow
 - Push run [47566367032](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47566367032) on `15fd313f5435de35f42f7edee426a5590c6ffb35`: `failure`; backend job `145818919189` failed at "Backend tests" with Ruff lint/format green (later gates skipped), frontend job `145818918902` success.
 - Pull-request run [47566372692](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47566372692) on the same `head_sha`: `failure`; backend job `145818935099` failed at "Backend tests", frontend job `145818934910` success.
 - Executable/test trees are identical to `42d7a9f0` (documentation-only continuation), so the expected cause remains the separately authorized D-09 collection-pairing guard (`1633` vs the frozen `1606`); no handoff, guard or `addopts` change was made. `F0_PREVENTIVE_FENCING=CANDIDATE_REVIEW_REQUIRED`. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## Final P5-F0 candidate HEAD — hosted CI identities (2026-12-05)
+
+- Candidate HEAD `2655502b2b6b6c9c2ec6034532b78ccc126a5628` (tree `48b39e06130156bf8759cb2127d04645e8c22862`); `backend/**` byte-identical to `42d7a9f0` (documentation-only appends since then).
+- Push run [47566951190](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47566951190): `failure`; backend job `145820754286` failed at "Backend tests", frontend job `145820753942` success.
+- Pull-request run [47566956486](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47566956486): `failure`; backend job `145820772683` failed at "Backend tests", frontend job `145820772369` success.
+- Expected cause remains the separately authorized D-09 collection-pairing guard (`1633` collected vs the frozen `1606` handoff); hosted raw logs are outside the sandbox egress allowlist so the failing node ID is not asserted. `F0_PREVENTIVE_FENCING=CANDIDATE_REVIEW_REQUIRED`, `P5=IN_REVIEW_NOT_ACCEPTED`. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
