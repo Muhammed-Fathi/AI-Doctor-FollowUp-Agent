@@ -89,6 +89,12 @@ class ErrorCode(StrEnum):
     #: a silent substitution (``TOOL_CONTRACTS.md`` §6 rule 5).
     DEPENDENCY_MISSING = "E_DEPENDENCY_MISSING"
 
+    # --- P5-S2-B5-core guarded demo reset (owner-authorized) -----------------
+    #: Persisted workflow history blocks a destructive demo reset.
+    DEMO_RESET_BLOCKED = "E_DEMO_RESET_BLOCKED"
+    #: Verified SQLite lock contention prevented acquiring the writer lock.
+    DATABASE_BUSY = "E_DATABASE_BUSY"
+
 
 #: Default human-readable titles; the contract's catalogue wording, kept short.
 _TITLES: dict[ErrorCode, str] = {
@@ -113,6 +119,8 @@ _TITLES: dict[ErrorCode, str] = {
     ErrorCode.FACT_ALREADY_DECIDED: "Fact already decided",
     ErrorCode.VI_004_UNRESOLVED: "Document identity unresolved",
     ErrorCode.DEPENDENCY_MISSING: "Local dependency missing",
+    ErrorCode.DEMO_RESET_BLOCKED: "Demo reset blocked",
+    ErrorCode.DATABASE_BUSY: "Database busy",
 }
 
 #: HTTP status the contract assigns to each P3 document error

@@ -39,6 +39,7 @@ from support import (
 )
 
 from app.api.v1.auth.dependencies import clear_limiter_cache, current_time
+from app.api.v1.demo.router import live_clock
 from app.core.config import Settings, reset_settings_cache
 from app.db.session import create_db_engine, get_db_session
 from app.main import create_app
@@ -82,6 +83,7 @@ def _migrate(settings: Settings) -> None:
 def _client(settings: Settings, session: Session) -> TestClient:
     app = create_app(settings)
     app.dependency_overrides[current_time] = lambda: FIXED_NOW
+    app.dependency_overrides[live_clock] = lambda: lambda: FIXED_NOW
 
     def _session_override() -> Iterator[Session]:
         try:
