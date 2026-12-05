@@ -194,10 +194,10 @@ Review-item decisions do **not** change clinical data; they record that the doct
 
 | Method | Path | Auth | Purpose | Success | Errors |
 |---|---|---|---|---|---|
-| POST | `/api/v1/demo/reset` | demo_admin **and** `DEMO_MODE=true` | Rebuild synthetic fixtures; deletes runtime DB/checkpoints/uploads | `200 {reset_at, cases_loaded[]}` | `403 E_DEMO_MODE_REQUIRED`, `409 E_RUN_IN_PROGRESS` |
+| POST | `/api/v1/demo/reset` | `demo_admin` **and** `DEMO_MODE=true` (re-verified inside `BEGIN IMMEDIATE`) | Database-only rebuild of eligible synthetic demo rows; keeps unrelated `audit_event` rows and never deletes files on disk (`DB`, checkpoints, or uploads) | `200 {reset_at, cases_loaded[], disclaimer}` | `401 E_UNAUTHENTICATED`, `403 E_FORBIDDEN`, `403 E_DEMO_MODE_REQUIRED`, `409 E_DEMO_RESET_BLOCKED`, `500 E_INTERNAL`, `503 E_DATABASE_BUSY` (`Retry-After: 1`) |
 | GET | `/api/v1/demo/status` | any authenticated | Which synthetic cases are seeded, provider status | `200` | `401` |
 
-Reset is refused while any run is `running`, `awaiting_decision`, or `needs_verification`.
+Under migration `0008` (`P5-S2-B5-core`), `POST /api/v1/demo/reset` acquires the SQLite writer lock (`BEGIN IMMEDIATE`) before authentication reads/writes and refuses with `409 E_DEMO_RESET_BLOCKED` whenever **any** persisted workflow history exists — regardless of `workflow_run.status` — across the nine workflow/review tables (`workflow_run`, `run_selected_document`, `run_selected_observation`, `run_source_omission`, `run_gate_evaluation`, `run_gate_blocker`, `review_item`, `evidence_link`, `review_evaluation`), run-scoped `verification_issue` rows (`workflow_run_id IS NOT NULL`), or workflow-scoped `audit_event` rows (`workflow_run_id IS NOT NULL` or `lower(substr(event_type, 1, 9)) = 'workflow.'`). Unrelated P2/P3 `audit_event` rows and document-only `verification_issue` rows (`workflow_run_id IS NULL`) never block reset; unrelated `audit_event` rows are preserved and a `demo.reset` row is appended. Verified SQLite lock contention returns `503 E_DATABASE_BUSY` with `Retry-After: 1` (unexpected schema/database errors remain `500 E_INTERNAL`). Files on disk (database files, checkpoints, uploads, logs) are never deleted. Note: direct service callers reject active/dirty caller transactions with `400 E_VALIDATION` without committing or rolling back caller state and verify a live stored `session` row under lock (strategy H1a); preventive `BEGIN IMMEDIATE` fencing for `create_run_foundation` (F0) remains a separate prerequisite (`B5_F0_FENCING=OPEN`).
 
 ## 3. Schemas (summary)
 
@@ -247,8 +247,10 @@ Full JSON Schemas live in `openapi.phase0.yaml`. Field-level meaning lives in `D
 | `E_WORKFLOW_VERSION_MISMATCH` | 409 | Checkpoint created by another graph version | Start a new run |
 | `E_REVIEW_ALREADY_DECIDED` | 409 | Review item already acknowledged/dismissed | Fetch item |
 | `E_TASK_ALREADY_COMPLETED` | 409 | Task already complete | No-op |
+| `E_DEMO_RESET_BLOCKED` | 409 | Persisted workflow history prevents demo reset (any migration-`0008` workflow/review table row, run-scoped `verification_issue`, or `workflow_run_id IS NOT NULL` / `workflow.*` `audit_event`) | Inspect/dispose disposable local DB manually if a fresh demo database is needed |
 | `E_RUN_LIMIT_REACHED` | 422 | Demo cap on concurrent runs | Finish/reset |
 | `E_MODEL_UNAVAILABLE` | 503 | Ollama down and fallback disabled | Use fallback or start Ollama |
+| `E_DATABASE_BUSY` | 503 | Verified SQLite lock contention prevented acquiring the writer lock (includes `Retry-After: 1`; never emitted for unexpected schema or database errors) | Wait per `Retry-After` and retry |
 | `E_RATE_LIMITED` | 429 | Login or upload throttled | Back off |
 | `E_INTERNAL` | 500 | Unexpected failure (no details leaked) | Report with `request_id` |
 | `E_DEPENDENCY_MISSING` | 503 | Tesseract/PDF tooling missing | Install per P1 docs |

@@ -724,7 +724,15 @@ paths:
     post:
       tags: [demo]
       summary: Rebuild synthetic demo fixtures (demo mode only)
-      description: Deletes runtime DB, checkpoints and uploads, then reseeds cases A/B/C. Refused while a run is active.
+      description: >-
+        Database-only reset executed inside SQLite BEGIN IMMEDIATE after verifying live
+        demo_admin session authority. Deletes eligible synthetic application rows (including
+        document-only verification_issue rows with workflow_run_id IS NULL), reseeds cases
+        A/B/C, keeps unrelated audit_event rows, and appends demo.reset. Never deletes DB
+        files, checkpoints, logs, or uploaded files on disk. Refused with 409
+        E_DEMO_RESET_BLOCKED whenever any migration-0008 workflow history exists (any row in
+        the nine workflow/review tables regardless of workflow_run.status, run-scoped
+        verification_issue, or workflow_run_id IS NOT NULL / workflow.* audit_event).
       operationId: resetDemo
       responses:
         '200':
@@ -733,10 +741,28 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DemoResetResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/Conflict'
+          description: Persisted workflow history prevents demo reset (E_DEMO_RESET_BLOCKED)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Database temporarily busy due to verified SQLite lock contention (E_DATABASE_BUSY)
+          headers:
+            Retry-After:
+              description: Suggested retry delay in seconds
+              schema:
+                type: string
+                example: '1'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /api/v1/demo/status:
     get:
       tags: [demo]

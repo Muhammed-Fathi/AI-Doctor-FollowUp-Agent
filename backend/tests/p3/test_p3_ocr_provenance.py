@@ -1275,7 +1275,6 @@ def test_stage1_demo_reset_clears_synthetic_document_page_text_and_lineage(
     from datetime import UTC, datetime
 
     from app.core.enums import Role
-    from app.core.policies import Principal
     from app.db.models import Document, DocumentPageText, User
     from app.services.demo import reset_demo
 
@@ -1324,21 +1323,19 @@ def test_stage1_demo_reset_clears_synthetic_document_page_text_and_lineage(
     assert db.execute(select(Document)).scalars().all()
     assert db.execute(select(DocumentPageText)).scalars().all()
 
+    from app.services.accounts import build_principal, issue_session
+
+    reset_now = datetime(2026, 11, 16, 12, 0, 0, tzinfo=UTC)
     admin_user = db.execute(select(User).where(User.role == Role.DEMO_ADMIN.value)).scalar_one()
-    admin_principal = Principal(
-        user_id=admin_user.id,
-        username=admin_user.username,
-        display_name=admin_user.display_name,
-        role=Role.DEMO_ADMIN,
-        patient_id=None,
-        session_id="reset-test-session",
-    )
+    _, admin_session = issue_session(db, user=admin_user, now=reset_now, ttl_minutes=60)
+    db.commit()
+    admin_principal = build_principal(admin_user, admin_session)
     reset_demo(
         db,
         principal=admin_principal,
         demo_mode=True,
         seed_password="reset-test-password-123!",
-        now=datetime(2026, 11, 16, 12, 0, 0, tzinfo=UTC),
+        now=reset_now,
         request_id="99999999-9999-4999-8999-999999999999",
     )
     db.commit()

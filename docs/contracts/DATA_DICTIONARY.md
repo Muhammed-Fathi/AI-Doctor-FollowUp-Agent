@@ -551,7 +551,7 @@ Per-fixture expectation (`MAP-01`):
 ## 4. Migration and reset policy
 
 - Alembic baseline at P1/P2; every later phase adds migrations. No destructive migration without a report note.
-- `POST /api/v1/demo/reset` rebuilds app DB + checkpoint DB + runtime uploads from synthetic fixtures; it refuses to run with `DEMO_MODE != true`.
+- `POST /api/v1/demo/reset` performs a **database-only** rebuild of eligible synthetic demo rows inside a single SQLite `BEGIN IMMEDIATE` transaction (aligned with `IMP-04` below); it keeps unrelated `audit_event` rows, **never** deletes files on disk (app DB files, checkpoint files, runtime uploads, or logs), refuses when `DEMO_MODE != true` (`403 E_DEMO_MODE_REQUIRED`), refuses when **any** migration-`0008` workflow history exists (`409 E_DEMO_RESET_BLOCKED` across the nine workflow/review tables regardless of `workflow_run.status`, run-scoped `verification_issue` with `workflow_run_id IS NOT NULL`, or workflow-scoped `audit_event` with `workflow_run_id IS NOT NULL` or `lower(substr(event_type, 1, 9)) = 'workflow.'`), and returns `503 E_DATABASE_BUSY` (`Retry-After: 1`) strictly on verified SQLite lock contention. Document-only `verification_issue` rows (`workflow_run_id IS NULL`) and P2/P3 document/provenance rows are cleared when no workflow history exists. Operators dispose of gitignored local DB/checkpoint/upload files manually when replacing a database containing immutable workflow history.
 - Seeding is idempotent and deterministic: fixed UUIDs and fixed timestamps for cases A/B/C (`REQ-OPS-01`).
 - Runtime paths are gitignored; the repo holds only `data/synthetic/**` fixtures.
 
