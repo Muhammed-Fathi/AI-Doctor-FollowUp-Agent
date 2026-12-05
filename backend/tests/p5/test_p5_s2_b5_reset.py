@@ -24,12 +24,13 @@ Explicitly distinguishes:
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import shutil
 import sqlite3
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -44,7 +45,8 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.v1.auth.dependencies import current_time
-from app.core.clock import format_utc
+from app.api.v1.demo.router import live_clock
+from app.core.clock import format_utc, utc_now
 from app.core.config import Settings, get_settings
 from app.core.enums import Role
 from app.core.errors import UNAUTHENTICATED_DETAIL, ApiError, ErrorCode
@@ -77,6 +79,7 @@ from app.services.demo import (
     DATABASE_BUSY_DETAIL,
     DATABASE_BUSY_RETRY_AFTER_SECONDS,
     DEMO_RESET_BLOCKED_DETAIL,
+    INCOMPLETE_SCHEMA_DETAIL,
     WORKFLOW_HISTORY_TABLES,
     _is_sqlite_lock_contention,
     has_active_workflow_state,
@@ -236,6 +239,7 @@ def _make_client(
     demo_mode: bool = True,
     seed_password: str | None = NEXT_SEED_PASSWORD,
     clock_holder: dict[str, datetime] | None = None,
+    live_clock_provider: Callable[[], Callable[[], datetime]] | None = None,
 ) -> TestClient:
     """Create a FastAPI TestClient wired to per-request fresh Sessions."""
     holder = clock_holder if clock_holder is not None else {"now": BASE_NOW}
@@ -262,6 +266,10 @@ def _make_client(
     app.dependency_overrides[get_db_session] = _override_db
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[current_time] = lambda: holder["now"]
+    if live_clock_provider is not None:
+        app.dependency_overrides[live_clock] = live_clock_provider
+    else:
+        app.dependency_overrides[live_clock] = lambda: lambda: holder["now"]
     return TestClient(app, raise_server_exceptions=False)
 
 
@@ -1446,7 +1454,7 @@ def test_direct_reset_rejects_naive_clock(tmp_path: Path) -> None:
                     raw_token=admin_token,
                     demo_mode=True,
                     seed_password=NEXT_SEED_PASSWORD,
-                    now=naive,
+                    clock=lambda: naive,
                     request_id=REQUEST_ID,
                 )
             assert c2.value.status_code == 400
@@ -1506,7 +1514,7 @@ def test_rejects_caller_owned_transactions_without_commit_or_rollback(
                     raw_token=admin_token,
                     demo_mode=True,
                     seed_password=NEXT_SEED_PASSWORD,
-                    now=BASE_NOW,
+                    clock=lambda: BASE_NOW,
                     request_id=REQUEST_ID,
                 )
             assert caught.value.status_code == 400
@@ -1932,7 +1940,7 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
                 raw_token=admin_token,
                 demo_mode=True,
                 seed_password=NEXT_SEED_PASSWORD,
-                now=BASE_NOW,
+                clock=lambda: BASE_NOW,
                 request_id=REQUEST_ID,
             )
             assert outcome.cases_loaded == ("A_stable", "B_changed", "C_ambiguous_ocr")
@@ -1982,7 +1990,7 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
                         raw_token=fresh_admin_token,
                         demo_mode=True,
                         seed_password=NEXT_SEED_PASSWORD,
-                        now=BASE_NOW,
+                        clock=lambda: BASE_NOW,
                         request_id=REQUEST_ID,
                     )
                 assert busy_err.value.status_code == 503
@@ -1999,7 +2007,7 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
                     raw_token=fresh_admin_token,
                     demo_mode=True,
                     seed_password=NEXT_SEED_PASSWORD,
-                    now=BASE_NOW,
+                    clock=lambda: BASE_NOW,
                     request_id=REQUEST_ID,
                 )
             assert blocked_err.value.status_code == 409
@@ -2115,7 +2123,7 @@ def test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run(
                     raw_token=admin_token,
                     demo_mode=True,
                     seed_password=NEXT_SEED_PASSWORD,
-                    now=BASE_NOW,
+                    clock=lambda: BASE_NOW,
                     request_id=REQUEST_ID,
                 )
             assert caught.value.status_code == 409
@@ -2123,3 +2131,501 @@ def test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run(
     finally:
         engine_f0.dispose()
         engine_admin.dispose()
+
+
+# =============================================================================
+# 8. P5-S2-B5-CORE-R1 — Post-lock live clock sampling & malformed 0008 guard
+# =============================================================================
+
+
+def test_live_clock_production_provider_uses_app_core_clock_utc_now() -> None:
+    """Production ``live_clock`` returns ``app.core.clock.utc_now`` with no new primitive."""
+    assert live_clock() is utc_now
+
+    for rel in ("backend/app/api/v1/demo/router.py", "backend/app/services/demo.py"):
+        tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                assert node.func.attr not in {"now", "utcnow", "time", "monotonic"}, (
+                    f"Unexpected direct wall-clock call {node.func.attr} in {rel}"
+                )
+
+
+@pytest.mark.parametrize(
+    ("label", "post_lock_offset_seconds"),
+    [
+        ("exact_expiry", 3600),
+        ("past_expiry", 3601),
+    ],
+)
+def test_http_reset_session_valid_at_entry_but_expired_when_lock_acquired_returns_401(
+    tmp_path: Path, label: str, post_lock_offset_seconds: int
+) -> None:
+    """Session valid at request entry that expires during lock acquisition gets uniform 401.
+
+    Uses a real separate SQLite ``BEGIN IMMEDIATE`` lock holder and deterministic
+    ``threading.Event`` synchronization with zero timing sleeps.
+    """
+    db_path = tmp_path / f"expire_during_lock_{label}.db"
+    engine, factory = _seed_file_db(db_path, timeout_seconds=5.0)
+    try:
+        with factory() as session:
+            doc_id = _insert_synthetic_p3_rows(session)
+            session.commit()
+
+        admin_token, _, admin_session_id = _issue_user_session(
+            factory, "demo_admin", now=BASE_NOW, ttl_minutes=60
+        )
+        with factory() as session:
+            before_last_used = session.get(UserSession, admin_session_id).last_used_at  # type: ignore[union-attr]
+            before_audit_count = len(session.execute(select(AuditEvent)).scalars().all())
+
+        # Clock is strictly VALID at request entry (1 second before expires_at).
+        entry_time = BASE_NOW + timedelta(seconds=3599)
+        expired_time = BASE_NOW + timedelta(seconds=post_lock_offset_seconds)
+        clock_holder = {"now": entry_time}
+        trace: list[str] = []
+        clock_calls: list[datetime] = []
+        entered_begin = threading.Event()
+        release_done = threading.Event()
+
+        def _instrumented_provider() -> Callable[[], datetime]:
+            trace.append("request_entry")
+            assert clock_holder["now"] < BASE_NOW + timedelta(minutes=60)
+
+            def _sample() -> datetime:
+                sampled = clock_holder["now"]
+                clock_calls.append(sampled)
+                trace.append("clock_sampled")
+                return sampled
+
+            return _sample
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _before_sql(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _params: Any,
+            _ctx: Any,
+            _many: bool,
+        ) -> None:
+            upper = statement.strip().upper()
+            if upper == "BEGIN IMMEDIATE":
+                trace.append("before_begin_immediate")
+                entered_begin.set()
+            elif (
+                upper.startswith("SELECT")
+                and "FROM SESSION" in upper
+                and "before_auth_select" not in trace
+            ):
+                trace.append("before_auth_select")
+
+        @event.listens_for(engine, "after_cursor_execute")
+        def _after_sql(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _params: Any,
+            _ctx: Any,
+            _many: bool,
+        ) -> None:
+            if statement.strip().upper() == "BEGIN IMMEDIATE":
+                trace.append("after_begin_immediate")
+
+        client = _make_client(
+            factory,
+            db_path=db_path,
+            clock_holder=clock_holder,
+            live_clock_provider=_instrumented_provider,
+        )
+
+        # Confirm the token is genuinely valid at request entry before locking.
+        me_resp = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {admin_token}"})
+        assert me_resp.status_code == 200, me_resp.text
+        trace.clear()
+
+        # Hold SQLite writer lock on a sibling connection before issuing reset.
+        blocker = sqlite3.connect(db_path, isolation_level=None, timeout=5.0)
+        response_box: dict[str, Any] = {}
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+
+            def _call_reset() -> None:
+                response_box["resp"] = client.post(
+                    "/api/v1/demo/reset",
+                    headers={"Authorization": f"Bearer {admin_token}"},
+                )
+
+            worker = threading.Thread(target=_call_reset, daemon=True)
+            worker.start()
+            assert entered_begin.wait(timeout=5.0), "Reset never attempted BEGIN IMMEDIATE"
+
+            # Clock MUST NOT have been sampled while the writer lock is still held.
+            assert clock_calls == []
+
+            # Advance live clock to expired timestamp while holding the lock, then release.
+            clock_holder["now"] = expired_time
+            trace.append("lock_holder_advanced_clock_and_released")
+            blocker.execute("ROLLBACK")
+            release_done.set()
+
+            worker.join(timeout=10.0)
+            assert not worker.is_alive()
+        finally:
+            if not release_done.is_set():
+                blocker.execute("ROLLBACK")
+            blocker.close()
+
+        resp = response_box["resp"]
+        assert resp.status_code == 401, resp.text
+        assert resp.headers.get("WWW-Authenticate") == "Bearer"
+        body = resp.json()
+        assert body["code"] == ErrorCode.UNAUTHENTICATED.value
+        assert body["detail"] == UNAUTHENTICATED_DETAIL
+
+        # Exact deterministic ordering proof (sampled strictly AFTER BEGIN IMMEDIATE and
+        # BEFORE the first SELECT on session).
+        assert clock_calls == [expired_time]
+        assert trace == [
+            "request_entry",
+            "before_begin_immediate",
+            "lock_holder_advanced_clock_and_released",
+            "after_begin_immediate",
+            "clock_sampled",
+            "before_auth_select",
+        ]
+
+        # Zero reset mutations: synthetic document, session, last_used_at, and audit intact.
+        with factory() as observer:
+            assert observer.get(Document, doc_id) is not None
+            sess = observer.get(UserSession, admin_session_id)
+            assert sess is not None
+            # Note: the pre-lock /auth/me probe updated last_used_at to entry_time;
+            # confirm reset itself did NOT advance it to expired_time or remove the row.
+            assert sess.last_used_at != format_utc(expired_time)
+            assert before_last_used is not None or sess.last_used_at == format_utc(entry_time)
+            assert len(observer.execute(select(User)).scalars().all()) == 6
+            assert len(observer.execute(select(Observation)).scalars().all()) == 17
+            assert len(observer.execute(select(AuditEvent)).scalars().all()) == before_audit_count
+            assert (
+                observer.execute(
+                    select(AuditEvent).where(AuditEvent.event_type == "demo.reset")
+                ).first()
+                is None
+            )
+    finally:
+        engine.dispose()
+
+
+def test_http_reset_session_still_valid_after_lock_wait_uses_post_lock_timestamp(
+    tmp_path: Path,
+) -> None:
+    """When session stays valid after lock wait, response, audit & reseed use post-lock time."""
+    db_path = tmp_path / "valid_after_lock.db"
+    engine, factory = _seed_file_db(db_path, timeout_seconds=5.0)
+    try:
+        admin_token, _, _ = _issue_user_session(factory, "demo_admin", now=BASE_NOW, ttl_minutes=60)
+        post_lock_time = BASE_NOW + timedelta(minutes=30)
+        clock_holder = {"now": BASE_NOW}
+        entered_begin = threading.Event()
+        released = threading.Event()
+        sampled: list[datetime] = []
+
+        def _provider() -> Callable[[], datetime]:
+            def _sample() -> datetime:
+                val = clock_holder["now"]
+                sampled.append(val)
+                return val
+
+            return _sample
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _before_sql(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _params: Any,
+            _ctx: Any,
+            _many: bool,
+        ) -> None:
+            if statement.strip().upper() == "BEGIN IMMEDIATE":
+                entered_begin.set()
+
+        client = _make_client(
+            factory,
+            db_path=db_path,
+            clock_holder=clock_holder,
+            live_clock_provider=_provider,
+        )
+        blocker = sqlite3.connect(db_path, isolation_level=None, timeout=5.0)
+        box: dict[str, Any] = {}
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+            worker = threading.Thread(
+                target=lambda: box.__setitem__(
+                    "resp",
+                    client.post(
+                        "/api/v1/demo/reset",
+                        headers={"Authorization": f"Bearer {admin_token}"},
+                    ),
+                ),
+                daemon=True,
+            )
+            worker.start()
+            assert entered_begin.wait(timeout=5.0)
+            assert sampled == []
+            clock_holder["now"] = post_lock_time
+            blocker.execute("ROLLBACK")
+            released.set()
+            worker.join(timeout=10.0)
+        finally:
+            if not released.is_set():
+                blocker.execute("ROLLBACK")
+            blocker.close()
+
+        resp = box["resp"]
+        assert resp.status_code == 200, resp.text
+        expected_iso = format_utc(post_lock_time)
+        assert sampled == [post_lock_time]
+        assert resp.json()["reset_at"] == expected_iso
+
+        with factory() as observer:
+            audit_row = observer.execute(
+                select(AuditEvent).where(AuditEvent.event_type == "demo.reset")
+            ).scalar_one()
+            assert audit_row.created_at == expected_iso
+            reseeded_admin = observer.execute(
+                select(User).where(User.username == "demo_admin")
+            ).scalar_one()
+            assert reseeded_admin.created_at == expected_iso
+    finally:
+        engine.dispose()
+
+
+def test_http_reset_clock_not_sampled_on_lock_contention_503(tmp_path: Path) -> None:
+    """When ``BEGIN IMMEDIATE`` times out with 503 E_DATABASE_BUSY, live clock is never called."""
+    db_path = tmp_path / "busy_no_clock.db"
+    engine, factory = _seed_file_db(db_path, timeout_seconds=0.05)
+    try:
+        admin_token, _, _ = _issue_user_session(factory, "demo_admin")
+        calls: list[datetime] = []
+
+        def _provider() -> Callable[[], datetime]:
+            def _sample() -> datetime:
+                calls.append(BASE_NOW)
+                return BASE_NOW
+
+            return _sample
+
+        blocker = sqlite3.connect(db_path, isolation_level=None, timeout=0.05)
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+            client = _make_client(factory, db_path=db_path, live_clock_provider=_provider)
+            resp = client.post(
+                "/api/v1/demo/reset",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            assert resp.status_code == 503
+            assert resp.headers.get("Retry-After") == DATABASE_BUSY_RETRY_AFTER_SECONDS
+            assert resp.json()["code"] == ErrorCode.DATABASE_BUSY.value
+            assert calls == []
+        finally:
+            blocker.execute("ROLLBACK")
+            blocker.close()
+    finally:
+        engine.dispose()
+
+
+def test_http_reset_revoked_during_lock_wait_fails_closed_401(tmp_path: Path) -> None:
+    """Sibling committing session revocation before releasing lock produces uniform 401."""
+    db_path = tmp_path / "revoked_during_lock.db"
+    engine, factory = _seed_file_db(db_path, timeout_seconds=5.0)
+    try:
+        admin_token, _, admin_session_id = _issue_user_session(factory, "demo_admin")
+        entered_begin = threading.Event()
+        done = threading.Event()
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _before(_conn: Any, _c: Any, stmt: str, _p: Any, _ctx: Any, _m: bool) -> None:
+            if stmt.strip().upper() == "BEGIN IMMEDIATE":
+                entered_begin.set()
+
+        client = _make_client(factory, db_path=db_path)
+        blocker = sqlite3.connect(db_path, isolation_level=None, timeout=5.0)
+        box: dict[str, Any] = {}
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+            worker = threading.Thread(
+                target=lambda: box.__setitem__(
+                    "resp",
+                    client.post(
+                        "/api/v1/demo/reset",
+                        headers={"Authorization": f"Bearer {admin_token}"},
+                    ),
+                ),
+                daemon=True,
+            )
+            worker.start()
+            assert entered_begin.wait(timeout=5.0)
+            blocker.execute(
+                "UPDATE session SET revoked_at = ? WHERE id = ?",
+                (format_utc(BASE_NOW), admin_session_id),
+            )
+            blocker.execute("COMMIT")
+            done.set()
+            worker.join(timeout=10.0)
+        finally:
+            if not done.is_set():
+                blocker.execute("ROLLBACK")
+            blocker.close()
+
+        resp = box["resp"]
+        assert resp.status_code == 401
+        assert resp.headers.get("WWW-Authenticate") == "Bearer"
+        assert resp.json()["code"] == ErrorCode.UNAUTHENTICATED.value
+        assert resp.json()["detail"] == UNAUTHENTICATED_DETAIL
+        with factory() as observer:
+            assert (
+                observer.execute(
+                    select(AuditEvent).where(AuditEvent.event_type == "demo.reset")
+                ).first()
+                is None
+            )
+    finally:
+        engine.dispose()
+
+
+def test_http_reset_downgraded_during_lock_wait_fails_closed_403(tmp_path: Path) -> None:
+    """Sibling committing role downgrade to ``doctor`` before releasing lock returns 403."""
+    db_path = tmp_path / "downgraded_during_lock.db"
+    engine, factory = _seed_file_db(db_path, timeout_seconds=5.0)
+    try:
+        admin_token, _, _ = _issue_user_session(factory, "demo_admin")
+        entered_begin = threading.Event()
+        done = threading.Event()
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _before(_conn: Any, _c: Any, stmt: str, _p: Any, _ctx: Any, _m: bool) -> None:
+            if stmt.strip().upper() == "BEGIN IMMEDIATE":
+                entered_begin.set()
+
+        client = _make_client(factory, db_path=db_path)
+        blocker = sqlite3.connect(db_path, isolation_level=None, timeout=5.0)
+        box: dict[str, Any] = {}
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+            worker = threading.Thread(
+                target=lambda: box.__setitem__(
+                    "resp",
+                    client.post(
+                        "/api/v1/demo/reset",
+                        headers={"Authorization": f"Bearer {admin_token}"},
+                    ),
+                ),
+                daemon=True,
+            )
+            worker.start()
+            assert entered_begin.wait(timeout=5.0)
+            blocker.execute("UPDATE user SET role = 'doctor' WHERE username = 'demo_admin'")
+            blocker.execute("COMMIT")
+            done.set()
+            worker.join(timeout=10.0)
+        finally:
+            if not done.is_set():
+                blocker.execute("ROLLBACK")
+            blocker.close()
+
+        resp = box["resp"]
+        assert resp.status_code == 403
+        assert resp.json()["code"] == ErrorCode.FORBIDDEN.value
+        with factory() as observer:
+            assert (
+                observer.execute(
+                    select(AuditEvent).where(AuditEvent.event_type == "demo.reset")
+                ).first()
+                is None
+            )
+    finally:
+        engine.dispose()
+
+
+def test_reset_demo_authenticated_rejects_non_callable_clock_without_opening_tx(
+    tmp_path: Path,
+) -> None:
+    """Passing a pre-sampled ``datetime`` instead of a callable fails with 400 E_VALIDATION."""
+    db_path = tmp_path / "non_callable_clock.db"
+    engine, factory = _seed_file_db(db_path)
+    try:
+        admin_token, _, _ = _issue_user_session(factory, "demo_admin")
+        with factory() as session:
+            with pytest.raises(ApiError) as caught:
+                reset_demo_authenticated(
+                    session,
+                    raw_token=admin_token,
+                    demo_mode=True,
+                    seed_password=NEXT_SEED_PASSWORD,
+                    clock=BASE_NOW,  # type: ignore[arg-type]
+                    request_id=REQUEST_ID,
+                )
+            assert caught.value.status_code == 400
+            assert caught.value.code is ErrorCode.VALIDATION
+            assert not session.in_transaction()
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "dropped_table",
+    ("workflow_run", "review_evaluation", "verification_issue"),
+)
+def test_malformed_0008_missing_refusal_table_fails_closed_with_500(
+    tmp_path: Path, dropped_table: str
+) -> None:
+    """A malformed ``0008`` database missing a refusal-inventory table fails closed (500)."""
+    db_path = tmp_path / f"malformed_{dropped_table}.db"
+    engine, factory = _seed_file_db(db_path)
+    try:
+        admin_token, admin_principal, admin_session_id = _issue_user_session(factory, "demo_admin")
+        raw = sqlite3.connect(db_path)
+        try:
+            raw.execute("PRAGMA foreign_keys = OFF")
+            raw.execute(f'DROP TABLE "{dropped_table}"')
+            raw.commit()
+        finally:
+            raw.close()
+
+        client = _make_client(factory, db_path=db_path)
+        resp = client.post(
+            "/api/v1/demo/reset",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert resp.status_code == 500
+        assert "Retry-After" not in resp.headers
+        payload = resp.json()
+        assert payload["code"] == ErrorCode.INTERNAL.value
+        assert payload["detail"] == INCOMPLETE_SCHEMA_DETAIL
+        assert dropped_table not in payload["detail"]
+
+        with factory() as session:
+            with pytest.raises(ApiError) as caught:
+                reset_demo(
+                    session,
+                    principal=admin_principal,
+                    demo_mode=True,
+                    seed_password=NEXT_SEED_PASSWORD,
+                    now=BASE_NOW,
+                    request_id=REQUEST_ID,
+                )
+            assert caught.value.status_code == 500
+            assert caught.value.code is ErrorCode.INTERNAL
+            assert not session.in_transaction()
+            assert session.get(UserSession, admin_session_id) is not None
+            assert (
+                session.execute(
+                    select(AuditEvent).where(AuditEvent.event_type == "demo.reset")
+                ).first()
+                is None
+            )
+    finally:
+        engine.dispose()

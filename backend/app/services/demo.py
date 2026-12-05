@@ -2,16 +2,23 @@
 
 The reset is the most destructive operation in the MVP, so it is guarded under
 a single SQLite ``BEGIN IMMEDIATE`` write transaction (``US-12``,
-``THREAT_MODEL.md`` T-15, owner authorization ``OWNER-AUTHORIZE-P5-S2-B5-CORE``):
+``THREAT_MODEL.md`` T-15, owner authorizations ``OWNER-AUTHORIZE-P5-S2-B5-CORE``
+and ``OWNER-AUTHORIZE-P5-S2-B5-CORE-R1``):
 
 1. The caller session must have no active transaction and no staged ORM
    changes; an incompatible caller-owned transaction is rejected with ``400
    E_VALIDATION`` without committing or rolling back the caller's state.
-2. Under ``BEGIN IMMEDIATE`` (and after expiring any stale identity-map state),
-   a live stored ``session`` row and active ``user`` row are verified at the
-   reset clock ``now`` (``created_at <= now < expires_at``, unrevoked, active).
-   Direct Python callers (:func:`reset_demo`) use the same live stored-session
-   verification with no synthetic-principal bypass (strategy H1a).
+2. Immediately **after** ``BEGIN IMMEDIATE`` succeeds (and before any
+   authentication query), :func:`reset_demo_authenticated` samples the live
+   authentication clock callable (``app.core.clock.utc_now`` in production) and
+   uses that single post-lock UTC instant consistently for session-window
+   validation (``created_at <= clock < expires_at``), reseeded row timestamps,
+   the ``demo.reset`` audit record, and ``DemoResetOutcome.reset_at``. This is
+   a live authentication/reset timestamp — never a historical evaluation clock
+   (``as_of_utc``). Direct Python callers (:func:`reset_demo`) represent a
+   trusted internal-call boundary with an explicitly injected UTC ``now`` and
+   still enforce live stored-session verification with no synthetic-principal
+   bypass (strategy H1a).
 3. The live account must hold ``demo_admin`` and ``DEMO_MODE`` must be enabled
    locally (``NEG-12`` semantics).
 4. Any persisted migration-``0008`` workflow history refuses the reset with
@@ -19,7 +26,9 @@ a single SQLite ``BEGIN IMMEDIATE`` write transaction (``US-12``,
    (regardless of ``workflow_run.status``), any run-scoped ``verification_issue``
    row (``workflow_run_id IS NOT NULL``), or any workflow-scoped ``audit_event``
    row (``workflow_run_id IS NOT NULL`` or ``event_type`` starting with
-   ``workflow.``, matched case-insensitively).
+   ``workflow.``, matched case-insensitively). Missing refusal-inventory tables
+   or scoped columns fail closed with ``500 E_INTERNAL`` rather than silently
+   accepting a partial or malformed ``0008`` database.
 5. Only verified SQLite lock contention maps to ``503 E_DATABASE_BUSY`` with
    ``Retry-After: 1``. Unexpected schema or database ``OperationalError``
    failures propagate rather than being hidden.
@@ -84,8 +93,16 @@ DEMO_RESET_BLOCKED_DETAIL = "Persisted workflow history prevents demo reset."
 #: Neutral problem detail for ``503 E_DATABASE_BUSY`` responses.
 DATABASE_BUSY_DETAIL = "The database is temporarily busy; retry shortly."
 
+#: Neutral problem detail when required migration-``0008`` refusal tables or
+#: scoped columns are absent (fail closed; never tolerate malformed ``0008``).
+INCOMPLETE_SCHEMA_DETAIL = "Database schema is incomplete; workflow history cannot be verified."
+
 #: Value emitted in the ``Retry-After`` header for ``503 E_DATABASE_BUSY``.
 DATABASE_BUSY_RETRY_AFTER_SECONDS = "1"
+
+#: Typed zero-argument live UTC clock callable sampled **after** acquiring
+#: SQLite ``BEGIN IMMEDIATE`` and **before** authentication queries.
+ClockCallable = Callable[[], datetime]
 
 #: Exact nine migration-0008 workflow and immutable review tables whose presence
 #: of any row (regardless of ``workflow_run.status``) refuses a demo reset.
@@ -275,7 +292,8 @@ def _authenticate_principal_locked(
 def has_active_workflow_state(db: Session) -> bool:
     """Return ``True`` when persisted migration-``0008`` workflow history exists.
 
-    Inspects the active connection (never a separate pooled connection) across:
+    Inspects the active connection (never a separate pooled connection) across
+    the complete migration-``0008`` refusal inventory:
 
     - all nine workflow/review tables in :data:`WORKFLOW_HISTORY_TABLES` (any
       row, regardless of ``workflow_run.status``),
@@ -284,42 +302,52 @@ def has_active_workflow_state(db: Session) -> bool:
     - ``audit_event`` rows with ``workflow_run_id IS NOT NULL`` or
       ``lower(substr(event_type, 1, 9)) = 'workflow.'`` (unrelated P2/P3 audit
       rows are preserved and never block reset).
+
+    Fails closed with ``500 E_INTERNAL`` if any required table or scoped column
+    of this ``0008`` inventory is absent; partial schemas are **not** silently
+    accepted as clean runtime databases. Note that ``alembic_version`` head
+    pinning, SQLite trigger completeness, and ``seed.py`` conditional deletes
+    are outside the scope of this single helper.
     """
     inspector = inspect(db.connection())
     present = set(inspector.get_table_names())
 
+    required_tables = set(WORKFLOW_HISTORY_TABLES) | {"verification_issue", "audit_event"}
+    if not required_tables.issubset(present):
+        raise ApiError(500, ErrorCode.INTERNAL, INCOMPLETE_SCHEMA_DETAIL)
+
+    issue_columns = {col["name"] for col in inspector.get_columns("verification_issue")}
+    audit_columns = {col["name"] for col in inspector.get_columns("audit_event")}
+    if "workflow_run_id" not in issue_columns or not {
+        "workflow_run_id",
+        "event_type",
+    }.issubset(audit_columns):
+        raise ApiError(500, ErrorCode.INTERNAL, INCOMPLETE_SCHEMA_DETAIL)
+
     for model in _WORKFLOW_HISTORY_MODELS:
-        if model.__tablename__ in present:
-            found = db.execute(select(literal(1)).select_from(model).limit(1)).first()
-            if found is not None:
-                return True
+        found = db.execute(select(literal(1)).select_from(model).limit(1)).first()
+        if found is not None:
+            return True
 
-    if "verification_issue" in present:
-        issue_columns = {col["name"] for col in inspector.get_columns("verification_issue")}
-        if "workflow_run_id" in issue_columns:
-            found = db.execute(
-                select(literal(1)).where(VerificationIssue.workflow_run_id.is_not(None)).limit(1)
-            ).first()
-            if found is not None:
-                return True
+    found_issue = db.execute(
+        select(literal(1)).where(VerificationIssue.workflow_run_id.is_not(None)).limit(1)
+    ).first()
+    if found_issue is not None:
+        return True
 
-    if "audit_event" in present:
-        audit_columns = {col["name"] for col in inspector.get_columns("audit_event")}
-        predicates = []
-        if "workflow_run_id" in audit_columns:
-            predicates.append(AuditEvent.workflow_run_id.is_not(None))
-        if "event_type" in audit_columns:
-            prefix_len = len(WORKFLOW_AUDIT_EVENT_PREFIX)
-            predicates.append(
+    prefix_len = len(WORKFLOW_AUDIT_EVENT_PREFIX)
+    found_audit = db.execute(
+        select(literal(1))
+        .where(
+            or_(
+                AuditEvent.workflow_run_id.is_not(None),
                 func.lower(func.substr(AuditEvent.event_type, 1, prefix_len))
-                == WORKFLOW_AUDIT_EVENT_PREFIX
+                == WORKFLOW_AUDIT_EVENT_PREFIX,
             )
-        if predicates:
-            found = db.execute(select(literal(1)).where(or_(*predicates)).limit(1)).first()
-            if found is not None:
-                return True
-
-    return False
+        )
+        .limit(1)
+    ).first()
+    return found_audit is not None
 
 
 def _run_reset_transaction(
@@ -328,10 +356,10 @@ def _run_reset_transaction(
     authenticate: Callable[[Session, datetime], Principal],
     demo_mode: bool,
     seed_password: str | None,
-    clock: datetime,
+    sample_clock: ClockCallable,
     request_id: str,
 ) -> DemoResetOutcome:
-    """Acquire ``BEGIN IMMEDIATE``, authenticate, check refusals, and reset."""
+    """Acquire ``BEGIN IMMEDIATE``, sample the clock, authenticate, check, and reset."""
     _require_clean_session(db)
 
     try:
@@ -339,9 +367,14 @@ def _run_reset_transaction(
         if conn.dialect.name == "sqlite":
             conn.exec_driver_sql("BEGIN IMMEDIATE")
 
+        # Sample authentication/reset time strictly AFTER writer-lock acquisition
+        # and BEFORE any authentication query so sessions expiring during lock
+        # wait cannot pass on a stale pre-lock timestamp.
+        sampled_clock = _normalize_clock(sample_clock())
+
         # Drop cached identity-map instances so live DB state drives auth.
         db.expire_all()
-        live_principal = authenticate(db, clock)
+        live_principal = authenticate(db, sampled_clock)
         require_demo_admin(live_principal, demo_mode=demo_mode)
 
         if has_active_workflow_state(db):
@@ -361,7 +394,7 @@ def _run_reset_transaction(
 
         retained = int(db.execute(select(func.count()).select_from(AuditEvent)).scalar_one())
         try:
-            result = reset_demo_data(db, password=seed_password, now=clock)
+            result = reset_demo_data(db, password=seed_password, now=sampled_clock)
         except SeedConfigurationError as error:
             raise ApiError(500, ErrorCode.INTERNAL, "Demo fixtures could not be loaded.") from error
 
@@ -372,7 +405,7 @@ def _run_reset_transaction(
             actor_id=live_principal.user_id,
             outcome=AuditOutcome.OK,
             request_id=request_id,
-            now=clock,
+            now=sampled_clock,
             subject_type="demo",
             subject_id=None,
             detail_fragments=(
@@ -392,7 +425,7 @@ def _run_reset_transaction(
         raise
 
     return DemoResetOutcome(
-        reset_at=clock,
+        reset_at=sampled_clock,
         cases_loaded=result.cases_loaded,
         audit_events_retained=retained,
     )
@@ -404,27 +437,42 @@ def reset_demo_authenticated(
     raw_token: str,
     demo_mode: bool,
     seed_password: str | None,
-    now: datetime,
+    clock: ClockCallable,
     request_id: str,
 ) -> DemoResetOutcome:
-    """Authenticate a bearer token under ``BEGIN IMMEDIATE`` and reset demo data.
+    """Acquire ``BEGIN IMMEDIATE``, sample ``clock()``, authenticate, and reset.
+
+    ``clock`` MUST be a zero-argument callable returning a timezone-aware UTC
+    ``datetime`` (``app.core.clock.utc_now`` in production). It is **not**
+    invoked before lock acquisition; it is sampled once strictly after
+    ``BEGIN IMMEDIATE`` succeeds and before any ``session``/``user`` query, and
+    that single post-lock instant timestamps reseeded rows, the ``demo.reset``
+    audit event, and :attr:`DemoResetOutcome.reset_at`. It is never a
+    historical evaluation clock (``as_of_utc``).
 
     Raises:
-        ApiError: ``400 E_VALIDATION`` for an invalid clock or active caller
-            transaction (without altering caller transaction state), ``401
-            E_UNAUTHENTICATED`` (uniform body + ``WWW-Authenticate: Bearer``)
-            for missing/invalid/revoked/expired sessions or inactive users,
-            ``403 E_FORBIDDEN`` for non-admin accounts, ``403
+        ApiError: ``400 E_VALIDATION`` for a non-callable clock, an invalid or
+            naive sampled clock value, or an active caller transaction (without
+            altering caller transaction state), ``401 E_UNAUTHENTICATED``
+            (uniform body + ``WWW-Authenticate: Bearer``) for missing, invalid,
+            revoked, or expired sessions (including expiry during lock wait) or
+            inactive users, ``403 E_FORBIDDEN`` for non-admin accounts, ``403
             E_DEMO_MODE_REQUIRED`` when demo mode is off, ``409
             E_DEMO_RESET_BLOCKED`` when any workflow history exists, ``500
-            E_INTERNAL`` when ``DEMO_SEED_PASSWORD`` is missing or fixtures
-            fail to load, or ``503 E_DATABASE_BUSY`` (with ``Retry-After: 1``)
-            strictly on verified SQLite lock contention.
+            E_INTERNAL`` when the ``0008`` refusal schema is incomplete,
+            ``DEMO_SEED_PASSWORD`` is missing, or fixtures fail to load, or
+            ``503 E_DATABASE_BUSY`` (with ``Retry-After: 1``) strictly on
+            verified SQLite lock contention (without invoking ``clock``).
     """
     token = raw_token.strip() if isinstance(raw_token, str) else ""
     if not token:
         raise _unauthenticated_error()
-    clock = _normalize_clock(now)
+    if not callable(clock):
+        raise ApiError(
+            400,
+            ErrorCode.VALIDATION,
+            "Reset clock provider must be callable.",
+        )
     return _run_reset_transaction(
         db,
         authenticate=lambda session_db, check_time: _authenticate_raw_token_locked(
@@ -432,7 +480,7 @@ def reset_demo_authenticated(
         ),
         demo_mode=demo_mode,
         seed_password=seed_password,
-        clock=clock,
+        sample_clock=clock,
         request_id=request_id,
     )
 
@@ -446,7 +494,16 @@ def reset_demo(
     now: datetime,
     request_id: str,
 ) -> DemoResetOutcome:
-    """Reset the synthetic demo dataset for a direct Python caller (H1a).
+    """Reset the synthetic demo dataset for a trusted direct Python caller (H1a).
+
+    **Trusted internal-call boundary:** unlike :func:`reset_demo_authenticated`
+    (the HTTP entry point, which samples a live :data:`ClockCallable` *after*
+    acquiring ``BEGIN IMMEDIATE``), direct Python callers supply an explicit
+    timezone-aware UTC ``now`` value for deterministic testing or local
+    administrative scripts. That pre-sampled ``now`` is **not** re-sampled after
+    lock wait, must represent the live authentication/reset instant (never a
+    historical evaluation clock ``as_of_utc``), and must not be wired directly
+    to untrusted HTTP handlers.
 
     Requires a clean session and re-validates the caller's live stored
     ``session`` and ``user`` rows inside ``BEGIN IMMEDIATE``; synthetic
@@ -461,7 +518,7 @@ def reset_demo(
         or not principal.user_id.strip()
     ):
         raise _unauthenticated_error()
-    clock = _normalize_clock(now)
+    fixed_clock = _normalize_clock(now)
     return _run_reset_transaction(
         db,
         authenticate=lambda session_db, check_time: _authenticate_principal_locked(
@@ -469,7 +526,7 @@ def reset_demo(
         ),
         demo_mode=demo_mode,
         seed_password=seed_password,
-        clock=clock,
+        sample_clock=lambda: fixed_clock,
         request_id=request_id,
     )
 
@@ -478,10 +535,12 @@ __all__ = [
     "DATABASE_BUSY_DETAIL",
     "DATABASE_BUSY_RETRY_AFTER_SECONDS",
     "DEMO_RESET_BLOCKED_DETAIL",
+    "INCOMPLETE_SCHEMA_DETAIL",
     "REASON_ACTIVE_WORKFLOW",
     "REASON_MISSING_SEED_PASSWORD",
     "WORKFLOW_AUDIT_EVENT_PREFIX",
     "WORKFLOW_HISTORY_TABLES",
+    "ClockCallable",
     "DemoResetOutcome",
     "has_active_workflow_state",
     "reset_demo",
