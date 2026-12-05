@@ -529,3 +529,56 @@ This section is prepared before its final documentation commit, so makes **no cl
 - **Full regression is not green:** `/tmp/p5-b2-i-venv/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-i-cache-current -q backend/tests` exited 1: **1551 passed, 1 failed in 252.28s**. The sole failure, `backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes`, requires the handoff to quote `**1552 collected**` and pair it with P3 443. The accepted B1 handoff remains unchanged. D-09 correction requires separate explicit owner authorization of the measured integrated pairing; no guard was weakened or bypassed.
 - **Other checks on supplementary 3.11.2:** `/tmp/p5-b2-i-venv/bin/python -m ruff check .` and `... -m ruff format --check .` exited 0 (151 files already formatted); `git diff --cached --check` exited 0. `PYTHONPATH=backend /tmp/p5-b2-i-venv/bin/python scripts/python/check_openapi.py` exited 0 (17 paths / 18 operations / 43 schemas); `/tmp/p5-b2-i-venv/bin/python scripts/python/scan_repository.py` exited 0 (306 tracked files; 7 secret and 4 claim patterns). Alembic upgrade, downgrade, re-upgrade and `check_alembic_smoke.py /tmp/p5-b2-i-migration-smoke.db` exited 0 against an external disposable SQLite database; 24 tables at `0008_p4_rb3_review_persistence`. Existing hash-locked packages were installed outside the repository with `/usr/bin/python -m pip install --no-deps --require-hashes --only-binary=:all: --index-url https://pypi.org/simple --target /tmp/p5-b2-i-venv/lib/python3.11/site-packages -r requirements/requirements-dev.lock` (exit 0); no tracked dependency or migration changed.
 - **Limitations and status:** Python 3.12 exact-head hosted CI and independent review remain required; no owner Windows, OCR, model or browser test was executed here. Producer projection refusal, omission/P3 representability and checkpoint compatibility remain separately gated. No new functionality, dependency, migration, guard, runtime graph, LLM, task, notification or external communication was added. GOLD-EX-11 remains FAIL / NOT PROVEN; RB3-75..77 deferred; DR-006 persistence prohibited; runtime demo policy unapproved/inactive. `P5_S2_B1=ACCEPTED_MERGED`; `P5_S2_B2=INTEGRATION_REVIEW_REQUIRED`; `P5=IN_REVIEW_NOT_ACCEPTED`; issue #14 remains open. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-S2-B2 integrated D-09 correction and verification (2026-12-05)
+
+- **Entry and authorization:** clean local and remote `arena/53b379d5-ai-doctor-followup-agent`, open draft PR #52, entry HEAD `d23b975996a99c64f648dab67949f6e8be328dc6`, tree `5f65436c825d9eae1457012d773b81db5664d2dd`; live main `0c9bb18f87e320f27b4ab9e4a39ac869a8dab2d5` is the entry's second parent and ancestor. Live [OWNER-AUTHORIZE-P5-S2-B2-D09-1552-443](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/52#issuecomment-7441359593), owner `Muhammed-Fathi`, 2026-12-05T16:30:12Z, authorizes the three-path append-only documentation correction. It was recorded in `PHASE_PROGRESS.md` before the handoff was modified. No test, guard, source, dependency, migration or CI change is authorized.
+- **Re-collection:** Linux CPython 3.11.2, existing hash-locked external venv `/tmp/p5-b2-i-venv`. `python -m pytest -o addopts='' -o cache_dir=<external-cache> --collect-only -q backend/tests` was executed separately in baseline, accepted main B1, B2 entry, integrated entry, and corrected working tree. Counts 1526 / 1546 / 1532 / 1552 / 1552 respectively. Final breakdown P2 284, P3 443, P4 379, P5 312, other 134. Parsed complete node-ID sets: zero baseline/B1/B2 IDs missing; integrated entry equals corrected tree, and both equal the union of B1 and B2 IDs. Collection is not a Windows or passed-test result.
+- **Executed after handoff append (all exit 0):** `/tmp/p5-b2-i-venv/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-d09-cache-current -q backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes` — 1 passed in 11.07s. Focused command `... -m pytest -o addopts='' -o cache_dir=/tmp/p5-d09-cache-focused -q backend/tests/p5/test_p5_state.py backend/tests/p5/test_p5_s1_tools.py backend/tests/p5/test_p5_run_foundation.py backend/tests/p5/test_p5_run_gate.py backend/tests/p5/test_p5_evidence_bridge.py` — 312 passed in 57.49s. Full command `... -m pytest -o addopts='' -o cache_dir=/tmp/p5-d09-cache-full -q backend/tests` — 1552 passed in 278.76s. The ellipses here stand for the same `/tmp/p5-b2-i-venv/bin/python` executable; results are supplementary 3.11, not Python 3.12 or Windows.
+- **Additional local gates (all exit 0):** `/tmp/p5-b2-i-venv/bin/python -m ruff check .` (all checks passed), `... -m ruff format --check .` (151 files already formatted), `git diff --check`; `PYTHONPATH=backend /tmp/p5-b2-i-venv/bin/python scripts/python/check_openapi.py` (17 paths / 18 operations / 43 schemas); `/tmp/p5-b2-i-venv/bin/python scripts/python/scan_repository.py` (306 tracked files). With `URL=sqlite:////tmp/p5-d09-migration-smoke.db`, `... -m alembic -c backend/migrations/alembic.ini -x "database_url=$URL" upgrade head`, `... downgrade base`, `... upgrade head`, and `... scripts/python/check_alembic_smoke.py /tmp/p5-d09-migration-smoke.db` all exited 0; 24 tables at revision `0008_p4_rb3_review_persistence`. The database was external and disposable; no persistent application database was migrated.
+- **Prior hosted failures:** Central Engineering independently reports that [push job 145740690598](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47541544426/job/145740690598) and [PR job 145740722765](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47541554291/job/145740722765) each reported only the D-09 guard failure requiring 1552. This agent did not retrieve their raw logs; this finding is attributed to Central Engineering. Previous integration evidence remains historical and is not overwritten. New exact-final-head CI remains to be observed after publishing; no future result is asserted here.
+
+### Owner Windows verification procedure — not executed here
+
+Use a fresh Windows PowerShell 5.1 session, Git, `py -3.12`, and Node 22 (at least 22.12). Paste the final candidate HEAD and tree from the PR #52 evidence comment. A commit cannot self-record its own SHA. Stop if the branch moved or the clone does not match both identities. No app server, model, real OCR, real data, runtime activation, or main checkout is needed.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$ApprovedSha = Read-Host 'Paste final PR #52 HEAD (40 hex)'
+$ApprovedTree = Read-Host 'Paste final PR #52 tree (40 hex)'
+if ($ApprovedSha -notmatch '^[0-9a-f]{40}$' -or $ApprovedTree -notmatch '^[0-9a-f]{40}$') { throw 'Full identities required' }
+$Accept = Join-Path $env:TEMP ('P5-B2-D09-' + [guid]::NewGuid().ToString('N'))
+git clone --single-branch --branch arena/53b379d5-ai-doctor-followup-agent https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent.git $Accept
+if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+Set-Location -LiteralPath $Accept
+$ActualSha = (git rev-parse HEAD).Trim()
+$ActualTree = (git rev-parse 'HEAD^{tree}').Trim()
+if ($ActualSha -ne $ApprovedSha -or $ActualTree -ne $ApprovedTree) { throw 'Candidate identity mismatch; stop' }
+if (git status --porcelain) { throw 'Fresh clone must be clean' }
+$env:APP_VENV_DIR = Join-Path $Accept '.venv'
+foreach ($Name in @('DATABASE_URL','ALEMBIC_DATABASE_URL','UPLOAD_DIR','PYTHONPATH','APP_GIT_SHA')) { Remove-Item -LiteralPath ('Env:' + $Name) -ErrorAction SilentlyContinue }
+$Evidence = Join-Path $env:TEMP ('P5-B2-D09-evidence-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $Evidence | Out-Null
+Start-Transcript -Path (Join-Path $Evidence 'windows-verification.txt')
+py -3.12 --version; if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 required' }
+node --version; if ($LASTEXITCODE -ne 0) { throw 'Node required' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\setup.ps1 -SkipDatabase
+if ($LASTEXITCODE -ne 0) { throw 'Setup failed' }
+$Py = Join-Path $env:APP_VENV_DIR 'Scripts\python.exe'
+& $Py -m pip check; if ($LASTEXITCODE -ne 0) { throw 'Dependency check failed' }
+& $Py -m pytest backend/tests -o addopts='' --collect-only -q; if ($LASTEXITCODE -ne 0) { throw 'Backend collection failed' }
+& $Py -m pytest backend/tests/p3 -o addopts='' --collect-only -q; if ($LASTEXITCODE -ne 0) { throw 'P3 collection failed' }
+& $Py -m pytest backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'D-09 guard failed' }
+& $Py -m pytest backend/tests/p5/test_p5_state.py backend/tests/p5/test_p5_s1_tools.py backend/tests/p5/test_p5_run_foundation.py backend/tests/p5/test_p5_run_gate.py backend/tests/p5/test_p5_evidence_bridge.py -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'Focused regression failed' }
+& $Py -m pytest backend/tests -o addopts='' -q -ra; if ($LASTEXITCODE -ne 0) { throw 'Full backend regression failed' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\test_all.ps1
+$QualityExit = $LASTEXITCODE
+Write-Host ('test_all.ps1 exit=' + $QualityExit)
+git rev-parse HEAD 'HEAD^{tree}'; git status --porcelain
+Stop-Transcript
+if ($QualityExit -ne 0) { throw 'Quality gate failed; preserve evidence and stop' }
+```
+
+`setup.ps1 -SkipDatabase` avoids migrating a persistent application database; `test_all.ps1` performs its Alembic smoke on a temporary DB and also runs the frontend gates. Do not use `-BackendOnly`. Record actual 1552/443 collection, pass/fail/skip totals and skipped node IDs/reasons, Python and Node versions, SHA/tree, native exit codes and the final quality summary. Optional Playwright is not requested and must be reported skipped, not passed. On an early failure preserve the transcript (invoke `Stop-Transcript` manually); do not upload `.env`, credentials, databases or real data. Windows, real OCR, browser, model and GPU were not executed in this increment. `GOLD-EX-11=FAIL / NOT PROVEN`; projection refusal, omission/P3 representability and checkpoint compatibility remain separately gated. `P5_S2_B1=ACCEPTED_MERGED`; `P5_S2_B2=FINAL_VERIFICATION_REQUIRED`; `P5=IN_REVIEW_NOT_ACCEPTED`; issue #14 remains open. No merge, approval or runtime activation. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
