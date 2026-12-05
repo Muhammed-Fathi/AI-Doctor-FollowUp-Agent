@@ -63,7 +63,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, inspect, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -73,7 +73,10 @@ from app.core.enums import MAPPING_VERSION, AuditOutcome, Role
 from app.core.errors import ApiError, ErrorCode
 from app.core.policies import Principal, require_assigned_patient
 from app.db.models import (
+    AuditEvent,
     Document,
+    ExtractedFact,
+    FactVerification,
     Observation,
     Patient,
     RunSelectedDocument,
@@ -131,20 +134,42 @@ _WRITER_LOCK_STATEMENT = "BEGIN IMMEDIATE"
 #: not expose the symbol instead of asserting a specific Python version.
 _LEGACY_TRANSACTION_CONTROL = -1
 
-#: Every mapped class F0 reads or writes. Each one must resolve to the same
-#: single supported Engine, so no statement can escape to a second connection
-#: (explicit per-mapper or table binds, multi-bind sessions).
+#: Every mapped class F0 touches **directly or transitively**, reconstructed from
+#: the real call graph rather than from F0's own imports. Each one must resolve to
+#: the same single supported Engine, so no statement — read, write or flush — can
+#: escape to a second connection via per-mapper or table binds.
+#:
+#: ``create_run_foundation`` -> ``inspect_offline_recovery_selection``
+#: -> ``inspect_selected_document_verification`` -> ``_decision_matches``
+#: performs mapped queries against ``ExtractedFact`` and ``FactVerification``;
+#: ``create_run_foundation`` -> ``append_audit_event`` both SELECTs and flushes
+#: ``AuditEvent``. Those three are the transitive tail and used to be omitted,
+#: which let a second engine serve source-verification and audit work while F0
+#: believed it held one connection.
+#:
+#: The inventory is guarded by
+#: ``test_f0_mapped_class_inventory_covers_the_transitive_access_set``, which
+#: re-derives it from the service sources, so a future edit to the chain fails
+#: loudly instead of silently narrowing the guarantee again.
 _F0_MAPPED_CLASSES: tuple[type[object], ...] = (
+    # F0 direct: stored authority, assignment and selection.
     UserSession,
     User,
     Patient,
     Document,
     Observation,
     VerificationIssue,
+    # F0 direct: run persistence and the immutable selected-source manifest.
     WorkflowRun,
     RunSelectedDocument,
     RunSelectedObservation,
     RunSourceOmission,
+    # Transitive via inspect_offline_recovery_selection ->
+    # inspect_selected_document_verification -> _decision_matches.
+    ExtractedFact,
+    FactVerification,
+    # Transitive via append_audit_event (SELECT + add + flush).
+    AuditEvent,
 )
 
 #: Primary SQLite result codes for lock contention (RFC / sqlite3 C API):
@@ -296,6 +321,17 @@ def _require_supported_ownership(db: Session) -> None:
     being accepted as an unfenced or caller-destroying arrangement. The driver's
     transaction control is checked separately on the connection, in
     :func:`_require_supported_driver`.
+
+    **Scope of the supported Session boundary.** This gate makes the *configured
+    binding arrangement* of a trusted internal :class:`~sqlalchemy.orm.Session`
+    provably single-connection. It deliberately does not, and cannot, defend
+    against arbitrary trusted Python code inside the process: a caller that
+    monkey-patches ``Session.get_bind``/``Session.connection``, registers engine
+    or connection ``event`` hooks that redirect statements, substitutes a custom
+    ``Session`` subclass or a custom ``Session``-level connection provider, or
+    wraps a dishonest ``Connection`` is outside the supported contract and
+    outside F0's threat model. Those are not configurations the repository
+    factory can produce, and the repository factory is used unmodified.
     """
     bind = db.get_bind()
     if not isinstance(bind, Engine):
@@ -305,9 +341,18 @@ def _require_supported_ownership(db: Session) -> None:
     if bind.dialect.name != "sqlite":
         raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
 
-    # Single-connection guarantee: every resolved bind must be that same Engine.
-    for mapper in (None, *_F0_MAPPED_CLASSES):
-        if db.get_bind(mapper=mapper) is not bind:
+    # Single-connection guarantee, at both levels SQLAlchemy resolves a bind
+    # from: ``clause`` (the ``Table`` a Core statement names) and ``mapper``
+    # (the mapped class an ORM query or a flush persister names). Checking only
+    # the mapper would leave a table-level binding able to divert a statement;
+    # checking only the clause would leave a mapper-level binding able to divert
+    # a flush. ``get_bind`` is still the public resolver in both cases.
+    if db.get_bind() is not bind:
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+    for mapped_class in _F0_MAPPED_CLASSES:
+        if db.get_bind(mapper=inspect(mapped_class)) is not bind:
+            raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+        if db.get_bind(clause=mapped_class.__table__) is not bind:
             raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
 
     # The pool must not *commit* caller work behind the session's back. The

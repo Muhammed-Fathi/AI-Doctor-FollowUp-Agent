@@ -7,6 +7,7 @@ they do NOT claim a real VI gate, LLM, DR rule or clinical validity.
 
 from __future__ import annotations
 
+import ast
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -47,6 +48,7 @@ from app.db.models import (
 from app.db.session import create_db_engine
 from app.services.p4_recovery_selection_candidate import CandidateDoctorOmission
 from app.services.p5_run_foundation import (
+    _F0_MAPPED_CLASSES,
     CLEAN_SESSION_DETAIL,
     _is_sqlite_lock_contention,
     create_run_foundation,
@@ -1460,7 +1462,8 @@ def test_f0_supported_engine_keeps_caller_commit_rollback_and_f0_failure_rollbac
             session.commit()
         assert replay.run_id == receipt.run_id and replay.replayed is True
 
-        # (d) F0-owned rollback on failure: only F0's transaction unwinds.
+        # (d) F0-owned rollback on a pre-lock rejection: nothing is written and
+        # the earlier committed run is untouched.
         with factory() as session:
             _clean_boundary(session)
             with pytest.raises(ApiError):
@@ -1473,7 +1476,16 @@ def test_f0_supported_engine_keeps_caller_commit_rollback_and_f0_failure_rollbac
 def _caller_with_invalid_request(
     session: Session, doctor: Principal, patient_id: str, document_id: str
 ) -> None:
-    """Fail after the writer lock is held (duplicate client ids are rejected)."""
+    """Fail during **pre-lock** request validation (duplicate client ids).
+
+    R2 correction: R1's docstring claimed this failing "after the writer lock is
+    held". That was wrong. ``_canonical_ids`` rejects duplicate ids before
+    ``BEGIN IMMEDIATE``, so this helper proves only that a *pre-lock* refusal
+    leaves the supported configuration intact and writes nothing. Coverage of a
+    genuine post-lock refusal and a genuine post-manifest failure lives in
+    ``test_f0_post_lock_refusal_rolls_back_only_its_own_transaction`` and
+    ``test_f0_mid_persistence_failure_after_lock_leaves_no_partial_state``.
+    """
     _api_call(session, doctor, patient_id, (document_id, document_id), request_id="f02-bad")
 
 
@@ -1564,8 +1576,9 @@ def test_f0_supported_driver_modes_keep_caller_commit_and_rollback(
             session.commit()
         assert (replay.run_id, replay.replayed) == (receipt.run_id, True)
 
-        # A rejected selection is refused on the same connection, and only F0's
-        # own transaction unwinds: the committed run is untouched.
+        # A pre-lock rejection (duplicate ids) is refused on the same connection
+        # and only F0's own state unwinds: the committed run is untouched. The
+        # *post-lock* rollback witness is a separate R2 case.
         with factory() as session:
             _clean_boundary(session)
             with pytest.raises(ApiError) as caught:
@@ -1759,4 +1772,764 @@ def test_f0_rejects_session_with_autobegin_disabled(tmp_path: Path):
         with factory() as observer:
             assert observer.execute(select(WorkflowRun)).scalars().all() == []
     finally:
+        engine.dispose()
+
+
+# =============================================================================
+# P5-F0 R2 — F01 transitive mapped-class inventory and pre-adoption routing
+#
+# The R1 inventory listed only F0's *directly imported* models. The real call
+# graph also reaches ExtractedFact and FactVerification (through
+# inspect_offline_recovery_selection -> inspect_selected_document_verification ->
+# _decision_matches) and AuditEvent (through append_audit_event, which SELECTs
+# and flushes it). R2 covers all three, at both the mapper and the table level,
+# and proves refusal happens before any adoption.
+# =============================================================================
+
+#: The three models that the R1 inventory missed, with the call-graph reason.
+TRANSITIVE_MODELS = (ExtractedFact, FactVerification, AuditEvent)
+
+
+def _transitive_model_case(
+    tmp_path: Path, name: str
+) -> tuple[str, Engine, Engine, Principal, str, str, tuple[str, ...]]:
+    """Migrated ``0008`` DB plus a second, independent Engine for redirection."""
+    url, engine, factory = _seed_file_database(tmp_path, name)
+    other_url = f"sqlite:///{(tmp_path / f'other_{name}').as_posix()}"
+    other_config = Config(str(REPO_ROOT / "backend" / "migrations" / "alembic.ini"))
+    other_config.set_main_option("sqlalchemy.url", other_url)
+    command.upgrade(other_config, MIGRATED_HEAD)
+    other = create_db_engine(other_url)
+    with factory() as setup:
+        doctor = _doctor_in(setup)
+        patient_id, document_id, observations = _selection_in(setup, name)
+        # Pin every value the worker needs before the session is closed;
+        # a post-close read would autobegin and mask the routing refusal.
+        return (
+            url,
+            engine,
+            other,
+            doctor,
+            str(patient_id),
+            str(document_id),
+            tuple(observations),
+        )
+
+
+def test_f0_mapped_class_inventory_covers_the_transitive_access_set():
+    """R2-F01: the inventory is derived from the real call graph, not imports.
+
+    Re-derives the reachable ``app.db.models`` imports transitively from
+    ``create_run_foundation``'s service dependencies and asserts the declared
+    ownership inventory is a superset. This is the guard that stops the
+    guarantee from silently narrowing again if the chain grows.
+    """
+    services = REPO_ROOT / "backend" / "app" / "services"
+    reached: set[str] = set()
+    frontier = ["p5_run_foundation.py"]
+    seen: set[str] = set()
+    while frontier:
+        module = frontier.pop()
+        if module in seen:
+            continue
+        seen.add(module)
+        path = services / module
+        if not path.exists():
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            if node.module == "app.db.models":
+                reached |= {alias.name for alias in node.names}
+            elif node.module.startswith("app.services."):
+                frontier.append(node.module.rsplit(".", 1)[-1] + ".py")
+
+    declared = {model.__name__ for model in _F0_MAPPED_CLASSES}
+    reachable_models = {name for name in reached if name != "new_uuid"}
+    missing = reachable_models - declared
+    assert not missing, (
+        f"ownership inventory misses transitively accessed models: {sorted(missing)}"
+    )
+    # The three models R1 omitted must be present explicitly.
+    for model in TRANSITIVE_MODELS:
+        assert model.__name__ in declared, f"{model.__name__} must be in the inventory"
+
+
+@pytest.mark.parametrize("model", TRANSITIVE_MODELS, ids=[m.__name__ for m in TRANSITIVE_MODELS])
+def test_f0_rejects_alternate_engine_binding_for_transitive_model(tmp_path: Path, model: type):
+    """R2-F01: a second engine may not serve a transitive model's statements.
+
+    Before R2 this arrangement was **accepted**: the entry gate only consulted
+    the ten directly imported classes, so the omitted model resolved to a
+    foreign engine while F0 believed it held one connection. Now the gate
+    refuses before any adoption, read, write or clock sample.
+    """
+    (
+        _url,
+        engine,
+        other,
+        doctor,
+        patient_id,
+        document_id,
+        observations,
+    ) = _transitive_model_case(tmp_path, f"route_{model.__name__.lower()}.db")
+    provider, samples = _clock_probe(AUTH_CLOCK)
+    try:
+        bound_factory = sessionmaker(
+            bind=engine, binds={model: other}, autoflush=False, expire_on_commit=False
+        )
+        with bound_factory() as session:
+            # The routing really is diverted, at both resolution levels.
+            assert session.get_bind(mapper=inspect(model)) is other
+            assert session.get_bind(clause=model.__table__) is other
+            with pytest.raises(ApiError) as caught:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id,),
+                    request_id=f"r2-route-{model.__name__.lower()}",
+                    observation_ids=observations,
+                    auth_clock=provider,
+                )
+            # Refused before adopting anything.
+            assert session.in_transaction() is False
+        assert caught.value.status_code == 400
+        assert caught.value.code is ErrorCode.VALIDATION
+        assert caught.value.detail == CLEAN_SESSION_DETAIL
+        assert samples == [], "routing refusal must not sample the auth clock"
+        with Session(engine) as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+            assert _f0_audit_rows(observer) == 0
+        # The foreign engine received nothing at all.
+        with Session(other) as foreign:
+            assert foreign.execute(select(WorkflowRun)).scalars().all() == []
+            assert _f0_audit_rows(foreign) == 0
+    finally:
+        other.dispose()
+        engine.dispose()
+
+
+def _sentinel_row_count(target: Connection | Session, sentinel_id: str) -> int:
+    """Count one named caller sentinel row on a Connection or a Session."""
+    sql = "SELECT COUNT(*) FROM audit_event WHERE id = :sid"
+    if isinstance(target, Session):
+        return target.execute(text(sql), {"sid": sentinel_id}).scalar_one()
+    return target.exec_driver_sql(sql, {"sid": sentinel_id}).scalar_one()
+
+
+def _f0_audit_rows(session: Session) -> int:
+    return session.scalar(
+        select(func.count())
+        .select_from(AuditEvent)
+        .where(AuditEvent.event_type == "workflow.run.started")
+    )
+
+
+@pytest.mark.parametrize("model", TRANSITIVE_MODELS, ids=[m.__name__ for m in TRANSITIVE_MODELS])
+def test_f0_rejects_external_connection_for_transitive_model(tmp_path: Path, model: type):
+    """R2-F01: an externally owned Connection holding a transaction is refused.
+
+    The caller's live write transaction, its uncommitted sentinel row and its
+    write lock must all survive F0's refusal untouched, and the caller must
+    still be able to commit and to roll back as it intended.
+    """
+    (
+        url,
+        engine,
+        _other,
+        doctor,
+        patient_id,
+        document_id,
+        observations,
+    ) = _transitive_model_case(tmp_path, f"ext_{model.__name__.lower()}.db")
+    external = engine.connect()
+    try:
+        external.exec_driver_sql("BEGIN IMMEDIATE")
+        sentinel_id = f"r2-caller-sentinel-{model.__name__.lower()}"
+        external.exec_driver_sql(
+            "INSERT INTO audit_event (id, event_type, actor_type, outcome, idempotency_key, "
+            f"created_at) VALUES ('{sentinel_id}', 'caller.sentinel', 'user', 'ok', "
+            f"'{sentinel_id}-key', '2026-11-14T12:00:00Z')"
+        )
+        provider, samples = _clock_probe(AUTH_CLOCK)
+        session = Session(bind=external, autoflush=False, expire_on_commit=False)
+        try:
+            with pytest.raises(ApiError) as caught:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id,),
+                    request_id=f"r2-ext-{model.__name__.lower()}",
+                    observation_ids=observations,
+                    auth_clock=provider,
+                )
+            assert caught.value.status_code == 400
+            assert caught.value.code is ErrorCode.VALIDATION
+            assert session.in_transaction() is False
+            # Caller's transaction, sentinel and lock all survive.
+            assert external.connection.dbapi_connection.in_transaction is True
+            assert _sentinel_row_count(external, sentinel_id) == 1
+            assert samples == []
+            competitor = create_engine(
+                url,
+                connect_args={"check_same_thread": False, "timeout": 0.05},
+                future=True,
+            )
+            try:
+                with competitor.connect() as rival, pytest.raises(OperationalError) as busy:
+                    rival.exec_driver_sql(
+                        "INSERT INTO audit_event (id, event_type, actor_type, outcome, "
+                        "idempotency_key, created_at) VALUES ('r2-rival', 'x', 'user', "
+                        "'ok', 'r2-rival-key', 't')"
+                    )
+                assert _is_sqlite_lock_contention(busy.value) is True
+            finally:
+                competitor.dispose()
+        finally:
+            session.close()
+        # The caller still owns both outcomes.
+        external.commit()
+        with Session(engine) as observer:
+            assert _sentinel_row_count(observer, sentinel_id) == 1
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+        # And a caller-side rollback is equally honoured.
+        external.exec_driver_sql("BEGIN IMMEDIATE")
+        external.exec_driver_sql(
+            "INSERT INTO audit_event (id, event_type, actor_type, outcome, idempotency_key, "
+            "created_at) VALUES ('r2-caller-rollback', 'caller.sentinel', 'user', 'ok', "
+            "'r2-caller-rb-key', '2026-11-14T12:00:00Z')"
+        )
+        external.rollback()
+        with Session(engine) as observer:
+            assert (
+                observer.execute(
+                    select(AuditEvent).where(AuditEvent.id == "r2-caller-rollback")
+                ).scalar_one_or_none()
+                is None
+            )
+    finally:
+        external.close()
+        engine.dispose()
+
+
+def test_f0_supported_session_persists_run_manifest_and_audit_on_one_connection(
+    tmp_path: Path,
+):
+    """R2-F01: the standard repository Session still persists everything atomically.
+
+    Every persisted statement of a successful F0 call — including the
+    transitive ExtractedFact/FactVerification reads and the AuditEvent
+    SELECT + INSERT — must execute on one physical DBAPI connection inside one
+    transaction, which is what makes the single-engine guarantee meaningful.
+    """
+    _url, engine, factory = _seed_file_database(tmp_path, "r2_oneconn.db")
+    statements: list[tuple[int, str]] = []
+    ddl_prefixes = ("CREATE", "PRAGMA", "SELECT 1")
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def _record(_conn, cursor, statement, _params, _ctx, _many) -> None:
+        head = statement.lstrip().upper()
+        if not head.startswith(ddl_prefixes):
+            statements.append((id(cursor.connection), head.split()[0]))
+
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "oneconn")
+            patient_id, document_id = str(patient_id), str(document_id)
+            observations = tuple(observations)
+        statements.clear()
+
+        with factory() as session:
+            receipt = _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="r2-oneconn",
+                observation_ids=observations,
+            )
+            assert session.in_transaction()
+            session.commit()
+
+        connections = {cid for cid, _ in statements}
+        assert len(connections) == 1, f"F0 used {len(connections)} connections: {connections}"
+        kinds = {verb for _, verb in statements}
+        # The transitive work really happened on that one connection.
+        assert "INSERT" in kinds and "SELECT" in kinds
+    finally:
+        engine.dispose()
+
+    with factory() as observer:
+        run = observer.get(WorkflowRun, receipt.run_id)
+        assert run is not None
+        assert (
+            observer.execute(
+                select(RunSelectedDocument).where(
+                    RunSelectedDocument.workflow_run_id == receipt.run_id
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert _f0_audit_rows(observer) == 1
+
+
+# =============================================================================
+# P5-F0 R2 — F02 genuine *post-lock* rollback evidence
+#
+# The R1 helper passed duplicate document ids, which ``_canonical_ids`` rejects
+# *before* ``BEGIN IMMEDIATE``. That is real coverage of pre-lock validation, but
+# it is not evidence that F0 rolls back a transaction it acquired. These cases
+# close that gap: they assert the lock was actually taken, the authentication
+# clock was sampled at its post-lock boundary, the failure happened after it, and
+# F0's own transaction — nothing else — was unwound.
+# =============================================================================
+
+
+class _LockTrace:
+    """Records the causal boundaries an F0 call actually crossed."""
+
+    def __init__(self, engine: Engine) -> None:
+        self.lock_taken = False
+        self.clock_samples = 0
+        self.statements: list[str] = []
+        self._engine = engine
+
+    def install(self) -> None:
+        @event.listens_for(self._engine, "after_cursor_execute")
+        def _record(_conn, _cursor, statement, _params, _ctx, _many) -> None:
+            head = statement.lstrip().upper()
+            self.statements.append(head.split()[0] if head else "")
+            if head.startswith("BEGIN IMMEDIATE"):
+                self.lock_taken = True
+
+    def provider(self) -> Callable[[], datetime]:
+        def _provide() -> datetime:
+            # The lock must already be held when the clock is sampled.
+            assert self.lock_taken, "auth clock sampled before BEGIN IMMEDIATE"
+            self.clock_samples += 1
+            return AUTH_CLOCK
+
+        return _provide
+
+
+@pytest.mark.parametrize(
+    ("label", "kwargs"),
+    DRIVER_MODES,
+    ids=[m[0] for m in DRIVER_MODES],
+)
+def test_f0_post_lock_refusal_rolls_back_only_its_own_transaction(
+    tmp_path: Path, label: str, kwargs: dict[str, Any]
+):
+    """R2-F02: a genuine post-lock refusal unwinds F0's transaction and releases the lock.
+
+    The refusal used here is produced *under the lock*: an independent
+    connection flips the stored session to revoked while F0 is paused at the
+    ``BEGIN IMMEDIATE`` boundary, so the authority read that follows the lock
+    fails. Assertions cover every boundary the review asked for, for each
+    supported driver configuration.
+    """
+    db_path = tmp_path / f"r2_postlock_{label}.db"
+    url = f"sqlite:///{db_path.as_posix()}"
+    config = Config(str(REPO_ROOT / "backend" / "migrations" / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, MIGRATED_HEAD)
+    seed_engine = create_engine(url, connect_args={"check_same_thread": False}, future=True)
+    try:
+        with sessionmaker(bind=seed_engine, autoflush=False, expire_on_commit=False)() as seed:
+            seed_demo_data(seed, password=SEED_PASSWORD, now=CLOCK, iterations=1000)
+            doctor = _doctor_in(seed)
+            patient_id, document_id, observations = _selection_in(seed, label)
+            seed.commit()
+            patient_id, document_id = str(patient_id), str(document_id)
+            observations = tuple(observations)
+            # One committed run that must survive the failure untouched.
+            survivor = _api_call(
+                seed,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id=f"r2-survivor-{label}",
+                observation_ids=observations,
+            )
+            seed.commit()
+            survivor_id = survivor.run_id
+    finally:
+        seed_engine.dispose()
+
+    engine = create_engine(url, connect_args={"check_same_thread": False}, future=True, **kwargs)
+    trace = _LockTrace(engine)
+    trace.install()
+    at_lock = threading.Event()
+    revoke_done = threading.Event()
+    fired = {"once": False}
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _pause_at_lock(_conn, _cursor, statement, _params, _ctx, _many) -> None:
+        if statement.lstrip().upper().startswith("BEGIN IMMEDIATE") and not fired["once"]:
+            fired["once"] = True
+            at_lock.set()
+            assert revoke_done.wait(timeout=15.0), "revocation timed out"
+
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        result: dict[str, Any] = {}
+
+        def _worker() -> None:
+            try:
+                with factory() as session:
+                    _api_call(
+                        session,
+                        doctor,
+                        patient_id,
+                        (document_id,),
+                        request_id=f"r2-postlock-{label}",
+                        observation_ids=observations,
+                        auth_clock=trace.provider(),
+                    )
+                    session.commit()
+            except BaseException as exc:  # pragma: no cover - thread error capture
+                result["error"] = exc
+                at_lock.set()
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        assert at_lock.wait(timeout=15.0), "F0 never reached the writer lock"
+
+        # Genuine post-lock change, made by the *other* connection.
+        raw = sqlite3.connect(db_path)
+        try:
+            raw.execute(
+                "UPDATE session SET revoked_at = ? WHERE id = ?",
+                (format_utc(CLOCK), doctor.session_id),
+            )
+            raw.commit()
+        finally:
+            raw.close()
+        revoke_done.set()
+        worker.join(timeout=20.0)
+        assert not worker.is_alive()
+
+        # 1. BEGIN IMMEDIATE really succeeded.
+        assert trace.lock_taken is True
+        # 2. The authentication clock was sampled exactly once, after the lock.
+        assert trace.clock_samples == 1
+        # 3. The intended failure occurred *after* the lock.
+        error = result.get("error")
+        assert isinstance(error, ApiError), result
+        assert error.status_code == 403
+        assert "run_id" not in result
+    finally:
+        event.remove(engine, "before_cursor_execute", _pause_at_lock)
+        engine.dispose()
+
+    # 4-8. Nothing partial survived, the lock is gone and a rival can write.
+    check_engine = create_engine(url, connect_args={"check_same_thread": False}, future=True)
+    try:
+        with Session(check_engine) as observer:
+            runs = observer.execute(select(WorkflowRun)).scalars().all()
+            assert [r.id for r in runs] == [survivor_id], "only the committed run may remain"
+            assert (
+                observer.execute(
+                    select(RunSelectedDocument).where(
+                        RunSelectedDocument.workflow_run_id != survivor_id
+                    )
+                )
+                .scalars()
+                .all()
+                == []
+            )
+            assert _f0_audit_rows(observer) == 1
+        # The connection no longer holds the writer lock: a independent writer
+        # with a very short busy timeout proceeds immediately.
+        rival = create_engine(
+            url, connect_args={"check_same_thread": False, "timeout": 0.05}, future=True
+        )
+        try:
+            with rival.connect() as other_conn:
+                other_conn.exec_driver_sql(
+                    "INSERT INTO audit_event (id, event_type, actor_type, outcome, "
+                    "idempotency_key, created_at) VALUES ('r2-postwrite', 'probe', 'user', "
+                    "'ok', 'r2-postwrite-key', '2026-11-14T12:00:00Z')"
+                )
+                other_conn.commit()
+        finally:
+            rival.dispose()
+        with Session(check_engine) as observer:
+            assert (
+                observer.execute(
+                    select(AuditEvent).where(AuditEvent.id == "r2-postwrite")
+                ).scalar_one_or_none()
+                is not None
+            )
+    finally:
+        check_engine.dispose()
+
+
+def test_f0_mid_persistence_failure_after_lock_leaves_no_partial_state(tmp_path: Path):
+    """R2-F02: a failure *after* the manifest flush unwinds the whole F0 transaction.
+
+    The injected error fires on the ``AuditEvent`` SELECT inside
+    ``append_audit_event`` — i.e. after the run, its selected documents, its
+    observations and its omissions have already been flushed under the writer
+    lock. That is the strongest honest form of "F0's own transaction is atomic":
+    real rows are pending when it fails, and none of them may survive.
+    """
+    url, engine, factory = _seed_file_database(tmp_path, "r2_midpersist.db")
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "midpersist")
+            patient_id, document_id = str(patient_id), str(document_id)
+            observations = tuple(observations)
+            setup.commit()
+
+        trace = _LockTrace(engine)
+        trace.install()
+        provider = trace.provider()
+        state: dict[str, Any] = {"after_lock_manifests": None}
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def _explode(_conn, _cursor, statement, _params, _ctx, _many) -> None:
+            head = statement.lstrip().upper()
+            if head.startswith("SELECT") and "AUDIT_EVENT" in head:
+                # Record that the manifest work already happened under the lock.
+                state["after_lock_manifests"] = list(trace.statements)
+                raise RuntimeError("injected post-manifest failure")
+
+        try:
+            with factory() as session:
+                with pytest.raises(RuntimeError):
+                    _api_call(
+                        session,
+                        doctor,
+                        patient_id,
+                        (document_id,),
+                        request_id="r2-midpersist",
+                        observation_ids=observations,
+                        auth_clock=provider,
+                    )
+                # F0 rolled back its own transaction, so the session is reusable
+                # and holds nothing pending.
+                assert not (session.new or session.dirty or session.deleted)
+        finally:
+            event.remove(engine, "before_cursor_execute", _explode)
+
+        # The lock was taken and the clock sampled once, after it.
+        assert trace.lock_taken is True
+        assert trace.clock_samples == 1
+        # The failure happened after the run and manifest inserts were issued.
+        executed = state["after_lock_manifests"] or []
+        assert any(verb == "INSERT" for verb in executed), executed
+        assert len(executed) >= 4, f"expected the flushed manifest work, saw {executed}"
+    finally:
+        engine.dispose()
+
+    # 5-8: no partial run, manifest, omission or audit row; lock released.
+    check_engine = create_engine(url, connect_args={"check_same_thread": False}, future=True)
+    try:
+        with Session(check_engine) as observer:
+            assert _f0_state(observer) == (0, 0, 0, 0, 0)
+        rival = create_engine(
+            url, connect_args={"check_same_thread": False, "timeout": 0.05}, future=True
+        )
+        try:
+            with rival.connect() as other_conn:
+                other_conn.exec_driver_sql(
+                    "INSERT INTO audit_event (id, event_type, actor_type, outcome, "
+                    "idempotency_key, created_at) VALUES ('r2-midwrite', 'probe', 'user', "
+                    "'ok', 'r2-midwrite-key', '2026-11-14T12:00:00Z')"
+                )
+                other_conn.commit()
+        finally:
+            rival.dispose()
+    finally:
+        check_engine.dispose()
+
+
+# =============================================================================
+# P5-F0 R2 — F03 capability-based sqlite3 explicit-autocommit evidence
+#
+# Python 3.12 added ``sqlite3.Connection.autocommit`` with three modes. The
+# legacy mode is the only one in which the transaction F0 opens is one this
+# contract controls end to end. These cases are capability-gated rather than
+# version-gated: on an interpreter without the attribute they skip with the
+# reason recorded, and the pre-3.12 behaviour stays covered by the
+# ``isolation_level`` cases above. ``sqlite3.Connection.autocommit`` is a
+# different knob from SQLAlchemy's ``isolation_level="AUTOCOMMIT"``, which is a
+# supported SQLAlchemy-level setting and is NOT tested here.
+# =============================================================================
+
+_AUTOCOMMIT_CAPABILITY = pytest.mark.skipif(
+    not hasattr(sqlite3.Connection, "autocommit"),
+    reason=(
+        "sqlite3.Connection.autocommit is a Python 3.12+ capability; this "
+        "interpreter has no explicit-autocommit modes to exercise. The "
+        "pre-3.12 driver behaviour is covered by the isolation_level cases."
+    ),
+)
+
+
+def _engine_with_dbapi_autocommit(url: str, mode: int) -> Engine:
+    """Engine whose every DBAPI connection uses the requested autocommit mode."""
+    engine = create_engine(url, connect_args={"check_same_thread": False}, future=True)
+
+    @event.listens_for(engine, "connect")
+    def _set_autocommit(dbapi_conn: Any, _record: Any) -> None:
+        dbapi_conn.autocommit = mode
+        cursor = dbapi_conn.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    return engine
+
+
+def _autocommit_case(tmp_path: Path, name: str) -> tuple[str, Principal, str, str, tuple[str, ...]]:
+    url, engine, factory = _seed_file_database(tmp_path, name)
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, name)
+            patient_id, document_id = str(patient_id), str(document_id)
+            observations = tuple(observations)
+            setup.commit()
+    finally:
+        engine.dispose()
+    return url, doctor, patient_id, document_id, observations
+
+
+def test_f0_legacy_autocommit_mode_is_supported(tmp_path: Path):
+    """F03: ``LEGACY_TRANSACTION_CONTROL`` is the supported driver configuration.
+
+    On 3.12+ this is asserted against the real capability; on older
+    interpreters the default driver behaviour *is* legacy control, so the same
+    assertion holds without the constant existing.
+    """
+    legacy = getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL", None)
+    if not hasattr(sqlite3.Connection, "autocommit") or legacy is None:
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, future=True)
+        try:
+            with engine.connect() as conn:
+                dbapi = conn.connection.dbapi_connection
+                assert getattr(dbapi, "autocommit", legacy) == legacy
+        finally:
+            engine.dispose()
+        pytest.skip(
+            "sqlite3.Connection.autocommit is a Python 3.12+ capability; on this "
+            "interpreter every driver connection is legacy control by definition."
+        )
+
+    url, doctor, patient_id, document_id, observations = _autocommit_case(
+        tmp_path, "r2_autocommit_legacy.db"
+    )
+    engine = _engine_with_dbapi_autocommit(url, legacy)
+    try:
+        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        with factory() as session:
+            with engine.connect() as probe:
+                assert probe.connection.dbapi_connection.autocommit == legacy
+            receipt = _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="r2-autocommit-legacy",
+                observation_ids=observations,
+            )
+            assert session.in_transaction()
+            session.commit()
+        with factory() as observer:
+            assert observer.get(WorkflowRun, receipt.run_id) is not None
+            assert _f0_audit_rows(observer) == 1
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("mode_name", ["autocommit-true", "autocommit-false"])
+@_AUTOCOMMIT_CAPABILITY
+def test_f0_refuses_explicit_sqlite3_autocommit_modes(tmp_path: Path, mode_name: str):
+    """F03: ``autocommit=True`` / ``autocommit=False`` are refused before adoption.
+
+    Both are unsupported because neither gives this contract a transaction whose
+    lifetime F0's caller controls: ``True`` leaves statements in autocommit and
+    ``False`` opens transactions on the driver's own schedule. The refusal must
+    happen before any authority read, write or authentication-clock sample, and
+    must not adopt a caller-owned transaction.
+    """
+    mode = mode_name == "autocommit-true"
+    url, doctor, patient_id, document_id, observations = _autocommit_case(
+        tmp_path, f"r2_{mode_name.replace('-', '_')}.db"
+    )
+    engine = _engine_with_dbapi_autocommit(url, int(mode))
+    provider, samples = _clock_probe(AUTH_CLOCK)
+    try:
+        with Session(engine, autoflush=False, expire_on_commit=False) as session:
+            with engine.connect() as probe:
+                assert probe.connection.dbapi_connection.autocommit is mode
+            with pytest.raises(ApiError) as caught:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id,),
+                    request_id=f"r2-{mode_name}",
+                    observation_ids=observations,
+                    auth_clock=provider,
+                )
+            assert session.in_transaction() is False
+        assert caught.value.status_code == 400
+        assert caught.value.code is ErrorCode.VALIDATION
+        assert caught.value.detail == CLEAN_SESSION_DETAIL
+        assert samples == [], "an unsupported driver mode must not sample the clock"
+        with Session(engine) as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+            assert _f0_audit_rows(observer) == 0
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.skipif(
+    not hasattr(sqlite3.Connection, "autocommit"),
+    reason="explicit autocommit modes need Python 3.12+",
+)
+def test_f0_refused_autocommit_mode_does_not_adopt_a_caller_transaction(tmp_path: Path):
+    """F03: a caller-owned transaction survives refusal under a 3.12 autocommit mode."""
+    url, doctor, patient_id, document_id, observations = _autocommit_case(
+        tmp_path, "r2_autocommit_caller.db"
+    )
+    engine = _engine_with_dbapi_autocommit(url, int(False))
+    external = engine.connect()
+    try:
+        external.exec_driver_sql(
+            "INSERT INTO audit_event (id, event_type, actor_type, outcome, idempotency_key, "
+            "created_at) VALUES ('r2-ac-sentinel', 'caller.sentinel', 'user', 'ok', "
+            "'r2-ac-key', '2026-11-14T12:00:00Z')"
+        )
+        provider, samples = _clock_probe(AUTH_CLOCK)
+        session = Session(bind=external, autoflush=False, expire_on_commit=False)
+        try:
+            with pytest.raises(ApiError) as caught:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id,),
+                    request_id="r2-autocommit-caller",
+                    observation_ids=observations,
+                    auth_clock=provider,
+                )
+            assert caught.value.status_code == 400
+            assert session.in_transaction() is False
+            assert samples == []
+            assert _sentinel_row_count(external, "r2-ac-sentinel") == 1
+        finally:
+            session.close()
+    finally:
+        external.close()
         engine.dispose()
