@@ -659,6 +659,18 @@ Guarantees to test (`REQ-GRAPH-04`, P7): `RESUME-01..05` in `EVALUATION_MATRIX.m
 | `extraction_attempts` | 10 | Typed triage input (2 per document, 5 documents) |
 | Upload size / page count | set in `API_CONTRACT.md` | Resource protection |
 
+### P5-S2-B2 gate issue capacity and version decision
+
+`GateEvaluationRef.issues` has a separate conservative capacity of 220 F1 issues;
+this is not an exact reachable maximum. `MAX_BLOCKING_FACTS` remains 40, and
+issue order, messages, and multiplicity are retained without truncation or
+four-field-key deduplication. This amendment changes no other state bound or
+reason-code shape. The owner explicitly retains `state_schema_version=1.0.0`
+for this bounded pre-runtime correction. Older readers may reject expanded issue
+lists, and this decision grants no runtime or checkpoint compatibility claim.
+A typed producer projection refusal for otherwise unrepresentable output remains
+separately gated and is not implemented by this capacity correction.
+
 Additional invariants:
 
 1. `patient_id` and `doctor_id` in state must equal the authenticated request identity; a mismatch is `E_SCOPE_VIOLATION` (`REQ-SEC-01`).
