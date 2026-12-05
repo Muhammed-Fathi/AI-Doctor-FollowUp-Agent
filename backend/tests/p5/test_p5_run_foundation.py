@@ -20,6 +20,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, event, func, inspect, select, text
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DatabaseError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -646,6 +647,48 @@ def test_f0_samples_auth_clock_once_after_writer_lock_and_before_authority(
     assert run is not None and run.as_of_utc == "2026-11-14T12:00:00Z"
 
 
+def _supported_engine(url: str) -> Engine:
+    """Independent engine in the narrow supported F0 ownership configuration.
+
+    Mirrors ``app.db.session.create_db_engine`` (``check_same_thread=False``,
+    SQLite foreign keys enabled) but additionally disables pool ``reset on
+    return``. That keeps the driver transaction open past ``Session.close()``,
+    so a test can prove *nobody* — F0, the Session, or the pool — ended a
+    caller-owned transaction. Production keeps the repository default; only the
+    proof of non-interference needs this setting.
+    """
+    engine = create_engine(
+        url,
+        connect_args={"check_same_thread": False},
+        pool_reset_on_return=False,
+        future=True,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _enable_fk(dbapi_conn: Any, _record: Any) -> None:
+        cursor = dbapi_conn.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    return engine
+
+
+def _supported_factory(tmp_path: Path, name: str) -> tuple[Engine, sessionmaker[Session]]:
+    """Migrated ``0008`` file database on a :func:`_supported_engine`."""
+    url = f"sqlite:///{(tmp_path / name).as_posix()}"
+    config = Config(str(REPO_ROOT / "backend" / "migrations" / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, MIGRATED_HEAD)
+    engine = _supported_engine(url)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with factory() as session:
+        seed_demo_data(session, password=SEED_PASSWORD, now=CLOCK, iterations=1000)
+        session.commit()
+    return engine, factory
+
+
 def _migrated_factory(tmp_path: Path, name: str) -> tuple[Engine, sessionmaker[Session]]:
     """Independent migrated ``0008`` SQLite file seeded with synthetic rows."""
     url = f"sqlite:///{(tmp_path / name).as_posix()}"
@@ -1225,5 +1268,495 @@ def test_f0_fencing_and_clean_entry_hold_in_each_journal_mode(tmp_path: Path, jo
             session.commit()
         with factory() as observer:
             assert len(observer.execute(select(WorkflowRun)).scalars().all()) == 1
+    finally:
+        engine.dispose()
+
+
+# =============================================================================
+# P5-F0 R1 — F01 external transaction ownership and F02 supported configuration
+#
+# The arrangement under test: a *caller-owned* ``Connection`` that already holds
+# an open SQLite transaction with an uncommitted sentinel write, wrapped in a
+# fresh ``Session``. Such a Session reports ``in_transaction() == False`` even
+# though the connection is mid-transaction, and the first ``db.connection()``
+# used to join it — after which F0's failure ``db.rollback()`` destroyed the
+# caller's work. Every case below asserts the caller's transaction, sentinel,
+# write lock and clock are untouched by the refusal.
+# =============================================================================
+
+#: SQLAlchemy's documented external-connection join policies. ``None`` keeps the
+#: default (``conditional_savepoint``).
+JOIN_MODES: tuple[str | None, ...] = (None, "rollback_only", "control_fully", "create_savepoint")
+
+
+def _external_transaction_case(
+    tmp_path: Path, name: str, join_mode: str | None
+) -> tuple[Engine, Connection, Session, Principal, str, str, list[int]]:
+    """Caller-owned connection + live transaction + sentinel + fresh Session.
+
+    Every id is resolved through a throwaway session *before* the caller opens
+    its transaction, so the test's own observation reads can never contend with
+    the caller's write lock.
+    """
+    engine, factory = _supported_factory(tmp_path, name)
+    with factory() as setup:
+        doctor = _doctor_in(setup)
+        patient_id, document_id, _observations = _selection_in(setup, f"sentinel-{name}")
+    external = engine.connect()
+    # A real driver transaction holding an uncommitted caller write.
+    external.exec_driver_sql("BEGIN IMMEDIATE")
+    external.exec_driver_sql(
+        "INSERT INTO audit_event (id, event_type, actor_type, outcome, idempotency_key, "
+        "created_at) VALUES ('caller-sentinel-0001', 'caller.sentinel', 'user', 'ok', "
+        "'caller-sentinel-key-0001', '2026-11-14T12:00:00Z')"
+    )
+    samples: list[int] = []
+
+    def _provider() -> datetime:
+        samples.append(1)
+        return AUTH_CLOCK
+
+    kwargs = {} if join_mode is None else {"join_transaction_mode": join_mode}
+    session = Session(bind=external, autoflush=False, expire_on_commit=False, **kwargs)
+    return engine, external, session, doctor, patient_id, document_id, samples
+
+
+def _sentinel_count(target: Connection | Session) -> int:
+    """Count the caller's sentinel row on ``target`` (Connection or Session)."""
+    sql = "SELECT COUNT(*) FROM audit_event WHERE id = 'caller-sentinel-0001'"
+    if isinstance(target, Session):
+        return target.execute(text(sql)).scalar_one()
+    return target.exec_driver_sql(sql).scalar_one()
+
+
+@pytest.mark.parametrize("join_mode", JOIN_MODES, ids=[str(m) for m in JOIN_MODES])
+def test_f0_rejects_external_connection_ownership_without_touching_caller(
+    tmp_path: Path, join_mode: str | None
+):
+    """F01: an externally owned transaction is refused, never joined or rolled back.
+
+    Before the R1 ownership gate this exact arrangement let F0 adopt the
+    external transaction and roll it back on refusal: the caller's uncommitted
+    sentinel row was destroyed and the caller's write lock released.
+    """
+    db_file = tmp_path / f"f01_{join_mode or 'default'}.db"
+    engine, external, session, doctor, patient_id, document_id, samples = (
+        _external_transaction_case(tmp_path, db_file.name, join_mode)
+    )
+    try:
+        with factory_observer(engine) as observer:
+            # The caller's transaction is genuinely open: nobody else sees it.
+            assert _sentinel_count(observer) == 0
+
+        with pytest.raises(ApiError) as caught:
+            _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id=f"f01-{join_mode or 'default'}",
+                auth_clock=_pad_samples(samples),
+            )
+        assert caught.value.status_code == 400
+        assert caught.value.code is ErrorCode.VALIDATION
+        assert caught.value.detail == CLEAN_SESSION_DETAIL
+
+        # 1. Not joined: the Session still owns no transaction of its own.
+        assert session.in_transaction() is False
+        # 2. Not committed, 3. not rolled back, 4. lock not released.
+        assert external.connection.dbapi_connection.in_transaction is True
+        assert _sentinel_count(external) == 1
+        # 5. No flush of caller state, 6. no change to the sentinel.
+        assert not (session.new or session.dirty or session.deleted)
+        # 7. The authentication clock was never sampled.
+        assert samples == []
+        # The caller's write lock is still held: a competing writer must fail.
+        competitor = create_engine(
+            f"sqlite:///{db_file.as_posix()}",
+            connect_args={"check_same_thread": False, "timeout": 0.05},
+            future=True,
+        )
+        try:
+            with competitor.connect() as other, pytest.raises(OperationalError) as busy:
+                other.exec_driver_sql(
+                    "INSERT INTO audit_event (id, event_type, actor_type, outcome, "
+                    "idempotency_key, created_at) VALUES ('competitor', 'x', 'user', 'OK', "
+                    "'competitor-key', 't')"
+                )
+            assert _is_sqlite_lock_contention(busy.value) is True
+        finally:
+            competitor.dispose()
+
+        # The caller may still do exactly what it wanted with its own work.
+        external.commit()
+        with factory_observer(engine) as observer:
+            assert _sentinel_count(observer) == 1
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+    finally:
+        session.close()
+        external.close()
+        engine.dispose()
+
+
+def _pad_samples(samples: list[int]) -> Callable[[], datetime]:
+    def _provider() -> datetime:
+        samples.append(1)
+        return AUTH_CLOCK
+
+    return _provider
+
+
+def factory_observer(engine: Engine) -> Session:
+    """Plain observer session on ``engine`` (never used to call F0)."""
+    return Session(engine, autoflush=False, expire_on_commit=False)
+
+
+def test_f0_supported_engine_keeps_caller_commit_rollback_and_f0_failure_rollback(
+    tmp_path: Path,
+):
+    """F02: the narrow supported configuration still delivers all four guarantees."""
+    engine, factory = _supported_factory(tmp_path, "f02_supported.db")
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "f02")
+
+        # (a) caller-owned commit
+        with factory() as session:
+            receipt = _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="f02-commit",
+                observation_ids=observations,
+            )
+            assert session.in_transaction()
+            session.commit()
+        with factory() as observer:
+            assert observer.get(WorkflowRun, receipt.run_id) is not None
+
+        # (b) caller-owned rollback of F0's uncommitted work
+        with factory() as session:
+            rolled = _api_call(
+                session, doctor, patient_id, (document_id,), request_id="f02-rollback"
+            )
+            assert rolled.run_id
+            session.rollback()
+        with factory() as observer:
+            assert observer.get(WorkflowRun, rolled.run_id) is None
+
+        # (c) exact idempotent replay of the committed run
+        with factory() as session:
+            _clean_boundary(session)
+            replay = _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="f02-commit",
+                observation_ids=observations,
+            )
+            session.commit()
+        assert replay.run_id == receipt.run_id and replay.replayed is True
+
+        # (d) F0-owned rollback on failure: only F0's transaction unwinds.
+        with factory() as session:
+            _clean_boundary(session)
+            with pytest.raises(ApiError):
+                _caller_with_invalid_request(session, doctor, patient_id, document_id)
+            assert session.get(WorkflowRun, rolled.run_id) is None
+    finally:
+        engine.dispose()
+
+
+def _caller_with_invalid_request(
+    session: Session, doctor: Principal, patient_id: str, document_id: str
+) -> None:
+    """Fail after the writer lock is held (duplicate client ids are rejected)."""
+    _api_call(session, doctor, patient_id, (document_id, document_id), request_id="f02-bad")
+
+
+def _migrated_url(tmp_path: Path, name: str) -> str:
+    """A migrated ``0008`` database seeded with the demo fixtures at ``url``."""
+    url = f"sqlite:///{(tmp_path / name).as_posix()}"
+    config = Config(str(REPO_ROOT / "backend" / "migrations" / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, MIGRATED_HEAD)
+    seed_engine = _supported_engine(url)
+    try:
+        with sessionmaker(bind=seed_engine, autoflush=False, expire_on_commit=False)() as seed:
+            seed_demo_data(seed, password=SEED_PASSWORD, now=CLOCK, iterations=1000)
+            doctor = _doctor_in(seed)
+            patient_id, document_id, observations = _selection_in(seed, "f02")
+            seed.commit()
+            return (
+                url,
+                doctor,
+                str(patient_id),
+                str(document_id),
+                tuple(observations),
+            )
+    finally:
+        seed_engine.dispose()
+
+
+DRIVER_MODES: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("isolation-level-none", {"isolation_level": None}),
+    ("isolation-autocommit", {"isolation_level": "AUTOCOMMIT"}),
+    ("isolation-serializable", {"isolation_level": "SERIALIZABLE"}),
+)
+
+
+@pytest.mark.parametrize(("label", "kwargs"), DRIVER_MODES, ids=[m[0] for m in DRIVER_MODES])
+def test_f0_supported_driver_modes_keep_caller_commit_and_rollback(
+    tmp_path: Path, label: str, kwargs: dict[str, Any]
+):
+    """F02: every *measured* supported driver mode keeps caller + F0 ownership.
+
+    The review asked for the whole F0 path to be proven on one connection under
+    the driver configurations in use, rather than assuming the initial DBAPI
+    check generalises. Each mode therefore runs the full contract: the caller
+    commits F0's run, the caller can instead roll it back, the replay is exactly
+    idempotent, and a failing F0 call leaves nothing behind.
+    """
+    url, doctor, patient_id, document_id, observations = _migrated_url(tmp_path, f"f02_{label}.db")
+    engine = create_engine(url, connect_args={"check_same_thread": False}, future=True, **kwargs)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with factory() as session:
+            receipt = _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id=f"f02-commit-{label}",
+                observation_ids=observations,
+            )
+            assert session.in_transaction()
+            session.commit()
+        with factory() as observer:
+            assert observer.get(WorkflowRun, receipt.run_id) is not None
+
+        with factory() as session:
+            rolled = _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id=f"f02-rollback-{label}",
+                observation_ids=observations,
+            )
+            session.rollback()
+        with factory() as observer:
+            assert observer.get(WorkflowRun, rolled.run_id) is None
+
+        with factory() as session:
+            _clean_boundary(session)
+            replay = _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id=f"f02-commit-{label}",
+                observation_ids=observations,
+            )
+            session.commit()
+        assert (replay.run_id, replay.replayed) == (receipt.run_id, True)
+
+        # A rejected selection is refused on the same connection, and only F0's
+        # own transaction unwinds: the committed run is untouched.
+        with factory() as session:
+            _clean_boundary(session)
+            with pytest.raises(ApiError) as caught:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id, document_id),
+                    request_id=f"f02-bad-{label}",
+                    observation_ids=observations,
+                )
+            assert caught.value.status_code == 400
+        with factory() as observer:
+            assert observer.get(WorkflowRun, receipt.run_id) is not None
+            assert observer.get(WorkflowRun, rolled.run_id) is None
+    finally:
+        engine.dispose()
+
+
+def test_f0_rejects_pool_configured_to_commit_on_return(tmp_path: Path):
+    """F02: ``pool_reset_on_return='commit'`` would persist work F0 must not.
+
+    The pool discharges an abandoned connection by committing it, which converts
+    an uncommitted F0 or caller transaction into a durable one behind both
+    parties' backs. ``rollback`` (the repository default) and ``None`` are safe
+    and stay supported.
+    """
+    url, doctor, patient_id, document_id, observations = _migrated_url(
+        tmp_path, "f02_pool_commit.db"
+    )
+    engine = create_engine(
+        url,
+        connect_args={"check_same_thread": False},
+        future=True,
+        pool_reset_on_return="commit",
+    )
+    provider, samples = _clock_probe(AUTH_CLOCK)
+    try:
+        with (
+            Session(engine, autoflush=False, expire_on_commit=False) as session,
+            pytest.raises(ApiError) as caught,
+        ):
+            _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="f02-pool-commit",
+                observation_ids=observations,
+                auth_clock=provider,
+            )
+        assert caught.value.status_code == 400
+        assert caught.value.code is ErrorCode.VALIDATION
+        assert caught.value.detail == CLEAN_SESSION_DETAIL
+        assert samples == [], "an unsupported configuration must not sample the clock"
+        with Session(engine) as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+    finally:
+        engine.dispose()
+
+
+def test_f0_rejects_non_session_connection_provider(tmp_path: Path):
+    """F02: a Session-level ``Connection`` provider cannot prove single ownership."""
+    url, doctor, patient_id, document_id, observations = _migrated_url(tmp_path, "f02_provider.db")
+    engine = _supported_engine(url)
+    try:
+        with engine.connect() as caller_connection:
+            _clean_boundary_for_connection(caller_connection)
+            session = Session(bind=caller_connection, autoflush=False, expire_on_commit=False)
+            try:
+                provider, samples = _clock_probe(AUTH_CLOCK)
+                with pytest.raises(ApiError) as caught:
+                    _api_call(
+                        session,
+                        doctor,
+                        patient_id,
+                        (document_id,),
+                        request_id="f02-provider",
+                        observation_ids=observations,
+                        auth_clock=provider,
+                    )
+                assert caught.value.status_code == 400
+                assert caught.value.code is ErrorCode.VALIDATION
+                assert samples == []
+                assert caller_connection.connection.dbapi_connection.in_transaction is False
+            finally:
+                session.close()
+        with Session(engine) as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+    finally:
+        engine.dispose()
+
+
+def _clean_boundary_for_connection(connection: Connection) -> None:
+    """Leave an externally opened connection at a transaction-free boundary."""
+    if connection.connection.dbapi_connection.in_transaction:
+        connection.rollback()
+
+
+def test_f0_rejects_multi_bind_and_per_mapper_routing(tmp_path: Path):
+    """F02: a second engine binding cannot silently route part of F0 elsewhere."""
+    engine, factory = _supported_factory(tmp_path, "f02_multibind.db")
+    other_url = f"sqlite:///{(tmp_path / 'f02_other.db').as_posix()}"
+    other = _supported_engine(other_url)
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "multibind")
+        # ``Patient`` is the multi-bound class, so its id must be read while the
+        # session still owns a transaction: a post-commit read would autobegin
+        # and mask the routing refusal behind the clean-entry one.
+        patient_id = str(patient_id)
+        document_id = str(document_id)
+        observations = tuple(observations)
+        # Session-level bind for one mapped class -> that class resolves elsewhere.
+        bound_factory = sessionmaker(
+            bind=engine, binds={Patient: other}, autoflush=False, expire_on_commit=False
+        )
+        with bound_factory() as session, pytest.raises(ApiError) as caught:
+            _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="f02-multibind",
+                observation_ids=observations,
+            )
+        assert caught.value.status_code == 400
+        assert caught.value.code is ErrorCode.VALIDATION
+        with factory() as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+
+        # A per-mapper routed bind is refused the same way. ``Patient`` carries
+        # the Session-level bind, so a Session created with ``binds`` for the
+        # *mapped class itself* reproduces per-mapper resolution.
+        routed_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        with routed_factory() as session:
+            _clean_boundary(session)
+            anchor = session.get_bind()
+
+            def _diverting(mapper: Any = None, clause: Any = None, **_: Any) -> Any:
+                if mapper is not None and inspect(mapper).class_ is WorkflowRun:
+                    return other
+                return anchor
+
+            session.get_bind = _diverting  # type: ignore[method-assign]
+            with pytest.raises(ApiError) as caught_override:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id,),
+                    request_id="f02-permapper",
+                    observation_ids=observations,
+                )
+        assert caught_override.value.status_code == 400
+        assert caught_override.value.code is ErrorCode.VALIDATION
+        assert caught_override.value.detail == CLEAN_SESSION_DETAIL
+        with factory() as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+    finally:
+        other.dispose()
+        engine.dispose()
+
+
+def test_f0_rejects_session_with_autobegin_disabled(tmp_path: Path):
+    """F02: ``Session(autobegin=False)`` cannot express the tracked transaction."""
+    engine, factory = _supported_factory(tmp_path, "f02_noautobegin.db")
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "noautobegin")
+        provider, samples = _clock_probe(AUTH_CLOCK)
+        session = Session(bind=engine, autobegin=False, autoflush=False, expire_on_commit=False)
+        try:
+            with pytest.raises(ApiError) as caught:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id,),
+                    request_id="f02-noautobegin",
+                    observation_ids=observations,
+                    auth_clock=provider,
+                )
+            assert caught.value.status_code == 400
+            assert caught.value.code is ErrorCode.VALIDATION
+            assert samples == []
+        finally:
+            session.close()
+        with factory() as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
     finally:
         engine.dispose()

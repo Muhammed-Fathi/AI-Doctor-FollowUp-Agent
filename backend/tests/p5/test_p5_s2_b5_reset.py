@@ -2153,17 +2153,21 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
         engine_reset.dispose()
 
 
-def test_f0_pre_insert_session_revocation_refuses_ghost_run(
+def test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run(
     tmp_path: Path,
 ) -> None:
-    """PREVENTIVE FENCING: a mid-call session revocation no longer creates a ghost run.
+    """HISTORICAL NAME, PREVENTIVE ASSERTION: the ghost run is now refused.
 
-    Historical evidence retained verbatim in ``PHASE_5_REPORT.md``
-    (test identity previously ``test_f0_unfenced_pre_insert_session_revocation_
-    commits_ghost_run``): unfenced F0 used to commit a durable ``workflow_run``
-    when the doctor's session was revoked after F0's ``SELECT``s but before its
-    first ``INSERT`` — deleting/revoking a session trips no foreign key, so the
-    unauthorized run was persisted and then blocked every later demo reset.
+    **Why the historical identity is kept (owner-authorized F0 R1, correction
+    F03).** ``test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run``
+    names the *previously demonstrated defect*: unfenced F0 used to commit a
+    durable ``workflow_run`` when the doctor's session was revoked after F0's
+    ``SELECT``s but before its first ``INSERT`` — deleting/revoking a session
+    trips no foreign key, so the unauthorized run was persisted and then blocked
+    every later demo reset. The original authorization required existing test
+    identities to be preserved, so the name stays and the body now asserts that
+    the very interleaving it is named for can no longer happen. The historical
+    failing evidence remains recorded verbatim in ``PHASE_5_REPORT.md``.
 
     The identical interleaving is preserved here — same migrated ``0008``
     database, independent real connections, deterministic synchronization, real

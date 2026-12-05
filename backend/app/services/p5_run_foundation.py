@@ -57,12 +57,14 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import Engine, select
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -123,6 +125,27 @@ DATABASE_BUSY_RETRY_AFTER_SECONDS = "1"
 #: RESERVED write lock at once, so no sibling writer can commit between F0's
 #: authority reads and F0's inserts.
 _WRITER_LOCK_STATEMENT = "BEGIN IMMEDIATE"
+
+#: Fallback for the stdlib sentinel ``sqlite3.LEGACY_TRANSACTION_CONTROL``
+#: (``-1``), so the driver-mode guard degrades honestly on interpreters that do
+#: not expose the symbol instead of asserting a specific Python version.
+_LEGACY_TRANSACTION_CONTROL = -1
+
+#: Every mapped class F0 reads or writes. Each one must resolve to the same
+#: single supported Engine, so no statement can escape to a second connection
+#: (explicit per-mapper or table binds, multi-bind sessions).
+_F0_MAPPED_CLASSES: tuple[type[object], ...] = (
+    UserSession,
+    User,
+    Patient,
+    Document,
+    Observation,
+    VerificationIssue,
+    WorkflowRun,
+    RunSelectedDocument,
+    RunSelectedObservation,
+    RunSourceOmission,
+)
 
 #: Primary SQLite result codes for lock contention (RFC / sqlite3 C API):
 #: 5 = ``SQLITE_BUSY`` (extended 261/517/773), 6 = ``SQLITE_LOCKED`` (262).
@@ -241,6 +264,75 @@ def _is_sqlite_lock_contention(error: OperationalError) -> bool:
     return any(message.startswith(prefix) for prefix in _SQLITE_LOCK_MESSAGE_PREFIXES)
 
 
+def _require_supported_ownership(db: Session) -> None:
+    """``F0-A``/``F0-B``: prove F0 can own *all* of ``db``'s connections first.
+
+    This gate runs before ``db.connection()`` and before any statement, because
+    reaching for a connection is itself what adopts caller-owned state: a
+    ``Session`` built around an externally owned ``Connection`` that already
+    holds a transaction reports ``in_transaction() == False``, and the first
+    ``db.connection()`` silently *joins* that external transaction. A later
+    ``db.rollback()`` on such a session would then roll back the caller's
+    transaction (measured: the caller's durable sentinel insert is destroyed),
+    which F0 must never do.
+
+    Only ``get_bind()`` is consulted. Unlike ``db.connection()`` it resolves the
+    configured bind without adopting anything: on an externally bound session it
+    returns the caller's ``Connection`` while the external transaction stays
+    untouched. The supported ownership is therefore exactly one plain
+    :class:`~sqlalchemy.engine.Engine` that
+
+    - is SQLite (the only supported backend, ``ADR-0003``),
+    - routes every persisted reader and writer, including every mapped class
+      F0 touches (:data:`_F0_MAPPED_CLASSES`), multi-bind ``Session``-level
+      binds and per-mapper bind resolution — so no statement can escape to a
+      second connection,
+    - does not commit on pool return, because that would make an abandoned
+      transaction durable behind both the caller's and F0's back,
+    - can express a tracked autobegin transaction the caller can still commit
+      or roll back.
+
+    Everything else is refused with the neutral clean-session error instead of
+    being accepted as an unfenced or caller-destroying arrangement. The driver's
+    transaction control is checked separately on the connection, in
+    :func:`_require_supported_driver`.
+    """
+    bind = db.get_bind()
+    if not isinstance(bind, Engine):
+        # Externally owned Connection (or a custom Connection provider): F0
+        # cannot prove it created — or may end — that transaction.
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+    if bind.dialect.name != "sqlite":
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+
+    # Single-connection guarantee: every resolved bind must be that same Engine.
+    for mapper in (None, *_F0_MAPPED_CLASSES):
+        if db.get_bind(mapper=mapper) is not bind:
+            raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+
+    # The pool must not *commit* caller work behind the session's back. The
+    # repository default (reset rollback) is safe: a rollback on return can only
+    # discard, never silently persist, work F0 left for its caller to commit.
+    # ``pool_reset_on_return="commit"`` would turn an abandoned transaction
+    # durable, so it is refused.
+    #
+    # Justification for the one private read here: SQLAlchemy 2.1 renders the
+    # reset style only on ``Pool._reset_on_return`` (no public accessor exists),
+    # and it is normalised to an enum member whose *name* is stable across the
+    # 2.0/2.1 spellings (``False`` and ``None`` both become ``reset_none``).
+    # The read is presence-tolerant: if a future release moves the attribute,
+    # the check degrades to "no commit-on-return detected" rather than raising
+    # ``AttributeError`` inside a request path.
+    reset_style = getattr(bind.pool, "_reset_on_return", None)
+    if getattr(reset_style, "name", reset_style) == "reset_commit":
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+
+    # ``Session(autobegin=False)`` cannot express the tracked single
+    # transaction this contract requires.
+    if db.autobegin is not True:
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+
+
 def _require_clean_entry(db: Session) -> None:
     """``F0-A``: refuse caller-owned transaction state without altering it.
 
@@ -256,25 +348,59 @@ def _require_clean_entry(db: Session) -> None:
         raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
 
 
+def _require_supported_driver(connection: Connection) -> None:
+    """``F0-B``/``F0-F``: the driver must give us a real, endable transaction.
+
+    Checked on the connection *after* the ownership gate proved it belongs to
+    F0's single supported Engine, and before ``BEGIN IMMEDIATE``:
+
+    - the DBAPI connection must not already be in a transaction, otherwise F0
+      would be writing inside someone else's, and
+    - the driver must still be in SQLAlchemy's legacy transaction control
+      (``sqlite3.Connection.autocommit is sqlite3.LEGACY_TRANSACTION_CONTROL``,
+      the default). Python 3.12 added explicit ``autocommit`` modes in which the
+      driver opens and closes transactions on its own schedule; under those,
+      an explicit ``BEGIN IMMEDIATE`` is not a transaction whose lifetime this
+      contract controls, so the caller-owned commit / F0-owned rollback
+      guarantees cannot be proven. They are refused.
+
+    The guard is deliberately *capability*-based, not version-based: it reads
+    the attribute when the interpreter exposes it and otherwise behaves exactly
+    as for legacy control. That keeps interpreters before 3.12 (where
+    ``Connection.autocommit`` does not exist) working on their measured
+    behaviour instead of asserting a Python version.
+
+    ``isolation_level`` is intentionally *not* restricted. Measured on this
+    repository's SQLAlchemy/pysqlite: ``isolation_level=None``,
+    ``isolation_level="AUTOCOMMIT"`` and ``isolation_level="SERIALIZABLE"`` all
+    accept ``BEGIN IMMEDIATE``, report ``in_transaction`` truthfully, and leave
+    a transaction that ``Session.commit()`` ends — so they are supported and are
+    covered by ``test_f0_supported_driver_modes_keep_caller_commit_and_rollback``.
+    """
+    dbapi_connection = connection.connection.dbapi_connection
+    if dbapi_connection is None or getattr(dbapi_connection, "in_transaction", None) is not False:
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+    legacy_control = getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL", _LEGACY_TRANSACTION_CONTROL)
+    dbapi_autocommit = getattr(dbapi_connection, "autocommit", legacy_control)
+    if dbapi_autocommit != legacy_control:
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+
+
 def _acquire_writer_lock(db: Session) -> None:
     """``F0-B``: take SQLite's real write lock before any persisted read.
 
-    The statement runs on the session's own connection, so every later read
-    and write of this call is serialized in the same transaction. An
-    ownership arrangement that cannot honour that guarantee (a non-SQLite
-    dialect, a driver transaction already open, or an engine configured so the
-    driver stays in autocommit after ``BEGIN IMMEDIATE``) is refused with the
-    neutral clean-session error instead of silently degrading to unfenced
-    reads.
+    Ownership was already proven by :func:`_require_supported_ownership`, so the
+    connection opened here belongs to F0's single supported Engine. The
+    statement runs on the session's own connection, and every later ORM read and
+    write of this call is bound to the same Engine and therefore the same
+    connection and transaction.
     """
     connection = db.connection()
-    if connection.dialect.name != "sqlite":
-        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
-    dbapi_connection = getattr(connection.connection, "dbapi_connection", None)
-    if getattr(dbapi_connection, "in_transaction", False):
-        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+    dbapi_connection = connection.connection.dbapi_connection
     connection.exec_driver_sql(_WRITER_LOCK_STATEMENT)
     if getattr(dbapi_connection, "in_transaction", None) is not True:
+        # ``BEGIN IMMEDIATE`` did not produce a real driver transaction, so the
+        # serialization guarantee cannot be claimed.
         raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
 
 
@@ -614,7 +740,8 @@ def create_run_foundation(
             ``Retry-After: 1``) strictly on verified SQLite lock contention,
             which never samples ``auth_clock``.
     """
-    # --- F0-A: clean transaction entry (no database access yet) --------------
+    # --- F0-A: ownership + clean transaction entry (no database access yet) --
+    _require_supported_ownership(db)
     _require_clean_entry(db)
     if not isinstance(client_request_id, str) or not _REQUEST_ID.fullmatch(client_request_id):
         raise ApiError(400, ErrorCode.VALIDATION, "Invalid client request identifier.")
@@ -634,6 +761,7 @@ def create_run_foundation(
 
     # --- F0-B/C/D/E: locked, clocked, live-validated and atomic --------------
     try:
+        _require_supported_driver(db.connection())
         _acquire_writer_lock(db)
         # Sampled once, after the lock and before any authority read.
         authentication_clock = _sample_auth_clock(auth_clock)
