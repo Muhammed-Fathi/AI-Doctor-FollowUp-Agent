@@ -464,3 +464,46 @@ if ($QualityExit -ne 0) { throw 'Quality gate failed; preserve evidence and stop
 Publish one documentation-only continuation commit on the existing PR #51 branch; no duplicate PR. Final commit/tree and push/PR CI run/job IDs are recorded in the final R1 PR comment and handoff. This section is written before that publication, so **does not claim future CI results**. Both new exact-head jobs must be checked for backend tests, migration smoke, OpenAPI and scanner (not merely overall lint or frontend). If raw logs remain inaccessible, report job IDs and exact candidate identity for Central Engineering; do not invent per-test totals from metadata. Owner Windows verification and independent final Central Engineering disposition remain required, even if hosted CI is green.
 
 D-09 pairing authorization is now explicit and its correction is implemented; earlier statements that this authorization was pending describe the pre-R1 checkpoint. This is not B1 acceptance, Windows acceptance, Phase 5 acceptance or authorization for B2–B5/C/D. No source/test/dependency/migration/guard/CI edits, redesign, further B implementation, merge, self-approval or runtime activation. All historical safety restrictions remain. Issue #14 stays OPEN. Rollback of this R1 commit would remove only the appended documentation and restore the D-09 guard failure; no migration or data rollback is needed. Use a reviewed revert, not a history rewrite or direct main change. **Stop for Central Engineering. `P5=IN_REVIEW_NOT_ACCEPTED`. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## 22. Bounded B1 owner acceptance and Windows evidence record (2026-12-05)
+
+### 22.1 Verified explicit owner decision
+
+Live [owner comment 7440535827](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/51#issuecomment-7440535827), marker **`OWNER-ACCEPT-P5-S2-B1-R1`**, author **`Muhammed-Fathi`** (repository owner; author association **OWNER**), created/updated **`2026-12-05T15:33:51Z`**, explicitly accepts the bounded B1-A-prime implementation and D-09 correction at:
+
+- Reviewed/Windows-tested HEAD: **`a0e25f9c1ed830eaedd10fd4ffca78843129a05a`**.
+- Reviewed/Windows-tested tree: **`f86872771beefc3b3bb7ab9ad119a5be33f552f4`**.
+
+The owner authorizes only append-only records in `docs/phase-reports/PHASE_5_REPORT.md` and `docs/roadmap/PHASE_PROGRESS.md`, with executable equality and final exact-head CI required before **owner-controlled integration**. This section records that explicit decision; it is not agent self-approval or a Phase 5 PASS. Prior pending-owner/pending-Windows statements are preserved as historical checkpoints, superseded only for this bounded increment by this later decision.
+
+Live PR #51 and remote branch matched the required candidate; live main remained `91bbca728273b676f9669e3c39c597c44257849b`. The restored local checkout initially exposed a base-commit branch pointer with all previously published changes materialized as working changes. Before any edits, `git diff --exit-code a0e25f9c1ed830eaedd10fd4ffca78843129a05a --` was empty; after staging these identical published blobs, `git write-tree` equalled the required tree. `git merge --ff-only origin/arena/f6dfab48-ai-doctor-followup-agent` restored the same assigned branch pointer to the required reviewed HEAD, leaving every working-file byte unchanged and establishing a clean worktree. No branch switch, implementation change, new reconstruction commit or history rewrite was performed. Required HEAD/tree were then reverified before this documentation continuation.
+
+### 22.2 Owner-executed Windows results — independently reviewed, not Arena execution
+
+Central Engineering reviewed the uploaded owner Windows output and published candidate. The following are **owner-executed evidence**, confirmed in the written owner acceptance and supplied Central Engineering review; **Arena did not execute these Windows commands or retrieve an independent Windows transcript in this continuation**. Runtime **824.11 s** is from the Central Engineering-supplied evidence summary; the owner comment separately confirms the test counts and quality-gate result.
+
+| Evidence | Actual owner Windows result |
+|---|---|
+| Python | **3.12.9** |
+| Node | **v24.15.0**, not local Node 22 |
+| Whole-backend collection | **1546 collected**, not 1546 passed |
+| P3 collection | **443 collected** |
+| D-09 guard | **1 passed** |
+| F1 regression module | **44 passed** |
+| Full backend | **1542 passed / 0 failed / 4 skipped**, **824.11 s** |
+| Skipped cases | POSIX fake-OCR-engine cases at `backend/tests/p3/test_p3_ocr_integration.py` lines **382, 425, 458, 932** on the reviewed executable tree |
+| Full quality gate | **12 PASS / 0 FAIL**, optional Playwright **SKIPPED** |
+| `test_all.ps1` | **Exit 0** |
+| Final owner verification identity | HEAD/tree matched the reviewed `a0e25f9` / `f8687277` candidate above |
+
+No skipped case or optional Playwright gate is counted as a pass. This record does not change real `GOLD-EX-11=FAIL / NOT PROVEN` or claim new live OCR correctness. The skipped POSIX fake-engine cases are platform-specific test skips, not evidence of a successful Windows fake-engine or real OCR run.
+
+**Explicit bounded platform decision:** the owner accepts the actual Windows **Node 24** outcome together with the successful exact-head hosted **Node 22** frontend evidence for **this bounded B1 increment only**. Prior exact-candidate hosted evidence is [push CI 47526478995](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47526478995) and [PR CI 47526482588](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47526482588), both previously verified SUCCESS on `a0e25f9`. This does **not** claim local Windows Node 22 execution, Playwright execution, general Node 24 platform compatibility or a waiver for later increments.
+
+### 22.3 Preservation, final CI and integration boundary
+
+Only this report and `docs/roadmap/PHASE_PROGRESS.md` receive append-only changes relative to `a0e25f9`; the D-09 handoff, every prior document byte and every executable file remain unchanged. Publication verification compares full Git tree entries (mode, blob ID and path) for all **304** other tracked paths and verifies each changed blob begins with its complete reviewed-candidate content. This is complete executable-tree equality, not a selected-file review. Source, test node IDs, constraints, migrations, dependency artifacts, scripts, frontend and CI configuration remain intact. No redesign, further B1 implementation, test campaign, dependency installation or runtime activation is needed for this evidence-only continuation.
+
+This section is prepared before its final documentation commit, so makes **no claim of future exact-head CI success**. The final PR #51 acceptance-record comment will provide final HEAD/tree, executable-preservation proof and new push/PR run/job IDs and conclusions. Verify both exact-head hosted jobs, including backend tests, migration smoke, OpenAPI and scanner; do not infer their outcomes from the older runs or from the owner's Windows result. If raw logs remain inaccessible to Arena, state that limitation and provide precise job IDs for Central Engineering. No fresh local Windows, Node 22, Playwright, model, GPU or OCR execution is claimed here.
+
+**`P5_S2_B1=OWNER_ACCEPTED_PENDING_INTEGRATION`; `P5=IN_REVIEW_NOT_ACCEPTED`.** After final executable equality and exact-head CI verification, stop ready for the **owner-controlled merge**; do not merge, enable auto-merge, self-approve or declare the entire phase accepted. B2–B5/C/D obligations remain separately controlled and unimplemented; issue #14 stays OPEN. All prior safety restrictions remain, including DR-006 persistence prohibited, RB3-75..77 deferred and runtime demo policy unapproved/inactive. Rollback of this documentation-only continuation is a reviewed revert of its appended records; no data or migration rollback. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
