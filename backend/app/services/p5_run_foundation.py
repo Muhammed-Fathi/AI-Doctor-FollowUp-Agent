@@ -4,29 +4,81 @@ The *only* operation here is a local database foundation insert. It never
 executes a graph, resolves VI-002, evaluates DR flags or calls an LLM.
 All source IDs are untrusted selectors until validated against stored
 authenticated doctor/assigned-patient context. NOT FOR CLINICAL USE.
+
+Preventive write fencing (owner authorization
+``OWNER-AUTHORIZE-P5-F0-PREVENTIVE-FENCING``, PR #49 comment ``7444191630``)
+replaces the earlier "reads first, insert later" shape, which let a sibling
+demo reset or a sibling session revocation commit inside the window between
+F0's authority reads and F0's first ``INSERT``:
+
+``F0-A`` — **clean transaction entry.** A caller-owned transaction (including
+a read-autobegin transaction created merely by loading an expired ORM
+attribute), a nested transaction, or any pending insert/update/delete is
+refused with neutral ``400 E_VALIDATION`` **before** the session is touched:
+nothing is committed, rolled back, flushed or otherwise altered on that path.
+
+``F0-B`` — **writer serialization.** A real SQLite ``BEGIN IMMEDIATE`` is
+issued on the session's own connection *before* any persisted authority,
+patient, selection, lineage, idempotency or manifest read, so the checks and
+the subsequent inserts share one database connection and one write
+transaction. SQLAlchemy's logical autobegin is not a writer lock; the DBAPI
+connection is verified to hold a real transaction after ``BEGIN IMMEDIATE``.
+Stale identity-map instances are expired under the lock.
+
+``F0-C`` — **separate authentication and historical evaluation clocks.**
+``auth_clock`` is a zero-argument callable (``app.core.clock.utc_now`` in
+production, :data:`PRODUCTION_AUTH_CLOCK`) sampled **exactly once**, strictly
+after the writer lock is held and before any authority read. ``as_of_utc``
+stays the historical evaluation clock: it is what gets persisted to
+``workflow_run.as_of_utc``/``started_at``/``updated_at``, what the audit event
+records, and what idempotent replay compares. A historical ``as_of_utc`` can
+never authenticate a present-day session.
+
+``F0-D`` — **live authority and source checks under that same lock**: stored
+session belongs to the principal and is unrevoked inside
+``created_at <= auth_clock < expires_at``, stored user exists/active/is a
+doctor, the principal's claimed authority matches the stored authority, the
+patient is still assigned to that doctor and still synthetic, and the selected
+sources plus recovered lineage remain valid.
+
+``F0-E`` — **atomic persistence and ownership.** The caller still owns commit
+and rollback on success: F0 never commits. On any failure F0 rolls back only
+the transaction it established after clean entry, leaving no partial run,
+manifest, omission, audit event or held writer lock.
+
+``F0-F`` — **lock contention.** Only verified SQLite ``SQLITE_BUSY`` /
+``SQLITE_LOCKED`` conditions become ``503 E_DATABASE_BUSY`` with
+``Retry-After: 1``; missing-schema, I/O, readonly, corruption and other
+``OperationalError`` instances propagate unchanged. No B5 source is modified
+and no shared contention helper is introduced.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from app.core.clock import format_utc, to_utc
-from app.core.enums import MAPPING_VERSION, AuditOutcome
+from app.core.clock import format_utc, parse_utc, to_utc, utc_now
+from app.core.enums import MAPPING_VERSION, AuditOutcome, Role
 from app.core.errors import ApiError, ErrorCode
-from app.core.policies import Principal
+from app.core.policies import Principal, require_assigned_patient
 from app.db.models import (
     Document,
     Observation,
+    Patient,
     RunSelectedDocument,
     RunSelectedObservation,
     RunSourceOmission,
+    User,
+    UserSession,
     VerificationIssue,
     WorkflowRun,
     new_uuid,
@@ -44,6 +96,45 @@ MAX_SELECTED_OBSERVATIONS = 20
 MAX_REQUEST_ID_LENGTH = 64
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 OMISSION_REASON = "selected_separate_recovery_source"
+
+#: Typed zero-argument live authentication-clock callable (``F0-C``). It MUST
+#: return a timezone-aware ``datetime``, is sampled exactly once after the
+#: writer lock is held, and is never a historical evaluation clock.
+AuthClockCallable = Callable[[], datetime]
+
+#: Production provider for :data:`AuthClockCallable`. The only permitted
+#: wall-clock source is ``app.core.clock.utc_now`` (``AGENTS.md`` §3.2);
+#: tests inject a deterministic provider instead.
+PRODUCTION_AUTH_CLOCK: AuthClockCallable = utc_now
+
+#: Neutral detail for the explicitly authorized ``F0-A`` clean-session refusal.
+CLEAN_SESSION_DETAIL = "A run foundation requires a clean session with no active transaction."
+
+#: Neutral detail for an invalid/naive/missing authentication clock (``F0-C``).
+AUTH_CLOCK_DETAIL = "Aware authentication clock required."
+
+#: Neutral detail for ``503 E_DATABASE_BUSY`` (``F0-F``).
+DATABASE_BUSY_DETAIL = "The database is temporarily busy; retry shortly."
+
+#: ``Retry-After`` value emitted with ``503 E_DATABASE_BUSY``.
+DATABASE_BUSY_RETRY_AFTER_SECONDS = "1"
+
+#: The writer-lock statement (``F0-B``). ``BEGIN IMMEDIATE`` takes SQLite's
+#: RESERVED write lock at once, so no sibling writer can commit between F0's
+#: authority reads and F0's inserts.
+_WRITER_LOCK_STATEMENT = "BEGIN IMMEDIATE"
+
+#: Primary SQLite result codes for lock contention (RFC / sqlite3 C API):
+#: 5 = ``SQLITE_BUSY`` (extended 261/517/773), 6 = ``SQLITE_LOCKED`` (262).
+_SQLITE_LOCK_PRIMARY_CODES: frozenset[int] = frozenset({5, 6})
+
+#: Closed set of SQLite contention messages, used only when the driver does not
+#: expose an integer ``sqlite_errorcode``.
+_SQLITE_LOCK_MESSAGE_PREFIXES: tuple[str, ...] = (
+    "database is locked",
+    "database table is locked",
+    "database schema is locked",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,47 +209,177 @@ def _receipt(
     )
 
 
-def create_run_foundation(
+def _database_busy_error() -> ApiError:
+    """Return the typed ``503 E_DATABASE_BUSY`` error with ``Retry-After: 1``."""
+    return ApiError(
+        503,
+        ErrorCode.DATABASE_BUSY,
+        DATABASE_BUSY_DETAIL,
+        headers={"Retry-After": DATABASE_BUSY_RETRY_AFTER_SECONDS},
+    )
+
+
+def _is_sqlite_lock_contention(error: OperationalError) -> bool:
+    """Return ``True`` strictly for verified SQLite lock contention.
+
+    Missing-schema, I/O, readonly, disk-full and corruption
+    ``OperationalError`` instances return ``False`` so they propagate instead
+    of being masked as ``503 E_DATABASE_BUSY``. Classification follows the
+    semantics already accepted for B5-core (primary result code ``5``/``6``
+    when the driver exposes ``sqlite_errorcode``, otherwise a closed set of
+    message prefixes).
+    """
+    orig = error.orig
+    if orig is None:
+        return False
+
+    error_code = getattr(orig, "sqlite_errorcode", None)
+    if isinstance(error_code, int) and not isinstance(error_code, bool):
+        return (error_code & 0xFF) in _SQLITE_LOCK_PRIMARY_CODES
+
+    message = str(orig).strip().lower()
+    return any(message.startswith(prefix) for prefix in _SQLITE_LOCK_MESSAGE_PREFIXES)
+
+
+def _require_clean_entry(db: Session) -> None:
+    """``F0-A``: refuse caller-owned transaction state without altering it.
+
+    Only in-memory session state is inspected, so a refusal cannot commit,
+    roll back, flush or otherwise touch the caller's transaction. Read
+    transactions are included: under ``pysqlite``'s default deferred mode a
+    plain ``SELECT`` autobegins a transaction, and entering F0 inside it would
+    put the persisted authority reads back in front of the writer lock.
+    """
+    if db.new or db.dirty or db.deleted:
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+    if db.in_nested_transaction() or db.in_transaction():
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+
+
+def _acquire_writer_lock(db: Session) -> None:
+    """``F0-B``: take SQLite's real write lock before any persisted read.
+
+    The statement runs on the session's own connection, so every later read
+    and write of this call is serialized in the same transaction. An
+    ownership arrangement that cannot honour that guarantee (a non-SQLite
+    dialect, a driver transaction already open, or an engine configured so the
+    driver stays in autocommit after ``BEGIN IMMEDIATE``) is refused with the
+    neutral clean-session error instead of silently degrading to unfenced
+    reads.
+    """
+    connection = db.connection()
+    if connection.dialect.name != "sqlite":
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+    dbapi_connection = getattr(connection.connection, "dbapi_connection", None)
+    if getattr(dbapi_connection, "in_transaction", False):
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+    connection.exec_driver_sql(_WRITER_LOCK_STATEMENT)
+    if getattr(dbapi_connection, "in_transaction", None) is not True:
+        raise ApiError(400, ErrorCode.VALIDATION, CLEAN_SESSION_DETAIL)
+
+
+def _sample_auth_clock(auth_clock: AuthClockCallable) -> datetime:
+    """``F0-C``: sample the live authentication instant exactly once."""
+    if not callable(auth_clock):
+        raise ApiError(400, ErrorCode.VALIDATION, AUTH_CLOCK_DETAIL)
+    try:
+        return to_utc(auth_clock())
+    except (TypeError, ValueError, AttributeError):
+        raise ApiError(400, ErrorCode.VALIDATION, AUTH_CLOCK_DETAIL) from None
+
+
+def _require_stored_session() -> ApiError:
+    """Neutral refusal for a missing, revoked or out-of-window session."""
+    return ApiError(403, ErrorCode.FORBIDDEN, "Active stored session required.")
+
+
+def _authorize_locked(
+    db: Session,
+    *,
+    principal: Principal,
+    authentication_clock: datetime,
+    patient_id: str,
+) -> None:
+    """``F0-D``: live stored authority and patient scope, inside the lock.
+
+    Reads use ``populate_existing`` so a stale identity-map instance cannot
+    satisfy the check. No ``last_used_at`` write is performed: a refusal
+    leaves the database exactly as it was, and no raw token or patient data is
+    logged or echoed.
+    """
+    session = db.execute(
+        select(UserSession)
+        .where(
+            UserSession.id == principal.session_id,
+            UserSession.user_id == principal.user_id,
+        )
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if session is None or session.revoked_at is not None:
+        raise _require_stored_session()
+    try:
+        created_at = parse_utc(session.created_at)
+        expires_at = parse_utc(session.expires_at)
+    except (TypeError, ValueError, AttributeError):
+        raise _require_stored_session() from None
+    if not created_at <= authentication_clock < expires_at:
+        raise _require_stored_session()
+
+    user = db.execute(
+        select(User).where(User.id == session.user_id).execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if user is None or user.role != Role.DOCTOR.value or user.is_active != 1:
+        raise ApiError(403, ErrorCode.FORBIDDEN, "Stored doctor account required.")
+    if principal.role is not Role.DOCTOR:
+        raise ApiError(
+            403,
+            ErrorCode.FORBIDDEN,
+            "This operation is not available for the current role.",
+        )
+
+    patient = db.execute(
+        select(Patient).where(Patient.id == patient_id).execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if patient is None:
+        raise ApiError(404, ErrorCode.NOT_FOUND, "Patient unavailable.")
+    require_assigned_patient(principal, assigned_doctor_id=patient.assigned_doctor_id)
+    if patient.data_source != "synthetic_fixture":
+        raise ApiError(403, ErrorCode.FORBIDDEN, "Only synthetic patients supported.")
+
+
+def _persist_locked(
     db: Session,
     *,
     principal: Principal,
     patient_id: str,
-    document_ids: tuple[str, ...],
-    observation_ids: tuple[str, ...],
+    chosen_docs: tuple[str, ...],
+    chosen_obs: tuple[str, ...],
     omissions: tuple[CandidateDoctorOmission, ...],
     client_request_id: str,
-    as_of_utc: datetime,
+    authentication_clock: datetime,
+    clock: datetime,
+    timestamp: str,
 ) -> RunFoundationReceipt:
-    """Persist the first honest run with doctor-authored source selection.
+    """``F0-D``/``F0-E``: read, validate and insert inside the held write lock.
 
-    Caller owns the transaction (commit or rollback). A clean Session is
-    mandatory so an unreviewed pending write cannot autoflush before checks.
-    The P4 R21 inspector runs before any F0 write and authenticates the
-    persisted doctor session/assignment and full recovery chain. Its result
-    remains a shape check, not a run gate.
+    ``authentication_clock`` is the live instant sampled after lock
+    acquisition; ``clock``/``timestamp`` remain the historical evaluation
+    clock for persistence, audit and idempotency.
     """
-    if db.new or db.dirty or db.deleted:
-        raise ApiError(400, ErrorCode.VALIDATION, "A clean session is required.")
-    if not isinstance(client_request_id, str) or not _REQUEST_ID.fullmatch(client_request_id):
-        raise ApiError(400, ErrorCode.VALIDATION, "Invalid client request identifier.")
-    if not isinstance(principal, Principal):
-        raise ApiError(403, ErrorCode.FORBIDDEN, "Authenticated doctor required.")
-    chosen_docs = _canonical_ids(document_ids, 5, "document")
-    chosen_obs = _canonical_ids(observation_ids, MAX_SELECTED_OBSERVATIONS, "observation")
-    try:
-        clock = to_utc(as_of_utc)
-        timestamp = format_utc(clock)
-    except (TypeError, ValueError, AttributeError):
-        raise ApiError(400, ErrorCode.VALIDATION, "Aware evaluation clock required.") from None
-
     with db.no_autoflush:
+        # The P4 R21 inspector authenticates the persisted doctor session with
+        # its ``as_of_utc`` argument: that parameter is used *only* for the
+        # stored session window (verified against the accepted source), so it
+        # receives the sampled live authentication instant, never the
+        # historical evaluation clock. Historical F0 semantics are carried by
+        # ``clock``/``timestamp`` below.
         inspected = inspect_offline_recovery_selection(
             db,
             principal=principal,
             patient_id=patient_id,
             selected_document_ids=chosen_docs,
             omission_proposals=omissions,
-            as_of_utc=clock,
+            as_of_utc=authentication_clock,
         )
         if not inspected.offline_selection_shape_valid:
             raise ApiError(409, ErrorCode.VALIDATION, "Selected sources require review.")
@@ -352,7 +573,110 @@ def create_run_foundation(
     )
 
 
+def create_run_foundation(
+    db: Session,
+    *,
+    principal: Principal,
+    patient_id: str,
+    document_ids: tuple[str, ...],
+    observation_ids: tuple[str, ...],
+    omissions: tuple[CandidateDoctorOmission, ...],
+    client_request_id: str,
+    as_of_utc: datetime,
+    auth_clock: AuthClockCallable,
+) -> RunFoundationReceipt:
+    """Persist the first honest run with doctor-authored source selection.
+
+    Caller owns the transaction (commit or rollback). A clean session is
+    mandatory — an active transaction (including a read-autobegin one) or any
+    pending ORM change is refused without touching caller-owned state — and
+    the SQLite writer lock is taken **before** the persisted authority and
+    source reads, so a sibling reset or revocation cannot interleave between
+    validation and persistence.
+
+    ``as_of_utc`` is the historical evaluation clock (persisted, audited and
+    compared for idempotency). ``auth_clock`` is the separate live
+    authentication clock: a zero-argument callable returning a timezone-aware
+    ``datetime`` (``app.core.clock.utc_now`` in production), sampled exactly
+    once after the writer lock is held and before any authority read.
+
+    The P4 R21 inspector still runs before any F0 write and authenticates the
+    persisted doctor session/assignment and full recovery chain. Its result
+    remains a shape check, not a run gate.
+
+    Raises:
+        ApiError: ``400 E_VALIDATION`` for a caller-owned/pending transaction
+            state, an invalid request identifier, an invalid selection, an
+            invalid historical or authentication clock, or an ownership
+            arrangement that cannot honour the writer lock; ``403``/``404``
+            for neutral authority, scope and patient refusals; ``409`` for
+            selection/idempotency conflicts; or ``503 E_DATABASE_BUSY`` (with
+            ``Retry-After: 1``) strictly on verified SQLite lock contention,
+            which never samples ``auth_clock``.
+    """
+    # --- F0-A: clean transaction entry (no database access yet) --------------
+    _require_clean_entry(db)
+    if not isinstance(client_request_id, str) or not _REQUEST_ID.fullmatch(client_request_id):
+        raise ApiError(400, ErrorCode.VALIDATION, "Invalid client request identifier.")
+    if not isinstance(principal, Principal):
+        raise ApiError(403, ErrorCode.FORBIDDEN, "Authenticated doctor required.")
+    chosen_docs = _canonical_ids(document_ids, 5, "document")
+    chosen_obs = _canonical_ids(observation_ids, MAX_SELECTED_OBSERVATIONS, "observation")
+    if not isinstance(patient_id, str) or not patient_id.strip():
+        raise ApiError(400, ErrorCode.VALIDATION, "Patient scope required.")
+    try:
+        clock = to_utc(as_of_utc)
+        timestamp = format_utc(clock)
+    except (TypeError, ValueError, AttributeError):
+        raise ApiError(400, ErrorCode.VALIDATION, "Aware evaluation clock required.") from None
+    if not callable(auth_clock):
+        raise ApiError(400, ErrorCode.VALIDATION, AUTH_CLOCK_DETAIL)
+
+    # --- F0-B/C/D/E: locked, clocked, live-validated and atomic --------------
+    try:
+        _acquire_writer_lock(db)
+        # Sampled once, after the lock and before any authority read.
+        authentication_clock = _sample_auth_clock(auth_clock)
+        # Drop cached identity-map instances so live DB state drives the checks.
+        db.expire_all()
+        _authorize_locked(
+            db,
+            principal=principal,
+            authentication_clock=authentication_clock,
+            patient_id=patient_id,
+        )
+        receipt = _persist_locked(
+            db,
+            principal=principal,
+            patient_id=patient_id,
+            chosen_docs=chosen_docs,
+            chosen_obs=chosen_obs,
+            omissions=omissions,
+            client_request_id=client_request_id,
+            authentication_clock=authentication_clock,
+            clock=clock,
+            timestamp=timestamp,
+        )
+    except OperationalError as error:
+        # Roll back only the transaction F0 established (the entry gate proved
+        # the caller had none), then map verified contention only.
+        db.rollback()
+        if _is_sqlite_lock_contention(error):
+            raise _database_busy_error() from error
+        raise
+    except BaseException:
+        db.rollback()
+        raise
+    return receipt
+
+
 __all__ = [
+    "AUTH_CLOCK_DETAIL",
+    "CLEAN_SESSION_DETAIL",
+    "DATABASE_BUSY_DETAIL",
+    "DATABASE_BUSY_RETRY_AFTER_SECONDS",
+    "PRODUCTION_AUTH_CLOCK",
+    "AuthClockCallable",
     "RunFoundationReceipt",
     "create_run_foundation",
 ]

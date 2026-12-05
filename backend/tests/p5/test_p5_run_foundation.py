@@ -7,18 +7,26 @@ they do NOT claim a real VI gate, LLM, DR rule or clinical validity.
 
 from __future__ import annotations
 
+import sqlite3
+import threading
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic import command
-from sqlalchemy import func, inspect, select, text
-from sqlalchemy.exc import DatabaseError, IntegrityError
-from sqlalchemy.orm import Session
+from alembic.config import Config
+from sqlalchemy import Engine, create_engine, event, func, inspect, select, text
+from sqlalchemy.exc import DatabaseError, IntegrityError, OperationalError
+from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.clock import format_utc
 from app.core.enums import Role
-from app.core.errors import ApiError
+from app.core.errors import ApiError, ErrorCode
+from app.core.paths import REPO_ROOT
 from app.core.policies import Principal
 from app.db.models import (
     AuditEvent,
@@ -35,11 +43,17 @@ from app.db.models import (
     VerificationIssue,
     WorkflowRun,
 )
+from app.db.session import create_db_engine
 from app.services.p4_recovery_selection_candidate import CandidateDoctorOmission
-from app.services.p5_run_foundation import create_run_foundation
+from app.services.p5_run_foundation import (
+    CLEAN_SESSION_DETAIL,
+    _is_sqlite_lock_contention,
+    create_run_foundation,
+)
 from app.services.seed import seed_demo_data
 
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
+AUTH_CLOCK = CLOCK + timedelta(minutes=10)
 AT = "2026-11-04T08:00:00Z"
 SEED_PASSWORD = "synthetic-p5-f0-only-seed"
 REASON = "selected_separate_recovery_source"
@@ -146,6 +160,21 @@ def _document(
     return doc
 
 
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a setup read transaction before calling F0.
+
+    The F0 contract (``F0-A``) requires a session with no active transaction so
+    the writer lock can be acquired by F0 itself. Loading an expired ORM
+    attribute during fixture setup autobegins a read transaction, so the tests
+    end it explicitly here instead of leaving a stale read snapshot in front of
+    the lock. Nothing is committed and no pending ORM change is discarded: a
+    leftover staged write fails loudly rather than being flushed by accident.
+    """
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
+
+
 def _start(
     db: Session,
     patient: Patient,
@@ -155,15 +184,18 @@ def _start(
     omissions: tuple[CandidateDoctorOmission, ...] = (),
     request_id: str = "f0-start-001",
 ):
+    patient_id = patient.id
+    _clean_boundary(db)
     return create_run_foundation(
         db,
         principal=doctor,
-        patient_id=patient.id,
+        patient_id=patient_id,
         document_ids=document_ids,
         observation_ids=observation_ids,
         omissions=omissions,
         client_request_id=request_id,
         as_of_utc=CLOCK,
+        auth_clock=lambda: AUTH_CLOCK,
     )
 
 
@@ -312,8 +344,11 @@ def test_dirty_session_fails_before_any_database_write(db: Session):
     # Commit in the helper expires ORM attributes; pin IDs before mutation
     # so the test helper cannot autoflush on attribute access.
     patient_id, document_id = owner.id, doc.id
+    # A pending update must be refused by name, not by an incidental
+    # read-autobegin refusal, so the setup read transaction is ended first.
+    _clean_boundary(db)
     owner.display_name = "Unsaved synthetic value"
-    with pytest.raises(ApiError):
+    with pytest.raises(ApiError) as caught:
         create_run_foundation(
             db,
             principal=doctor,
@@ -323,7 +358,16 @@ def test_dirty_session_fails_before_any_database_write(db: Session):
             omissions=(),
             client_request_id="dirty-f0-case",
             as_of_utc=CLOCK,
+            auth_clock=lambda: AUTH_CLOCK,
         )
+    # ``F0-A``: neutral 400 E_VALIDATION for the authorized clean-session refusal.
+    assert caught.value.status_code == 400
+    assert caught.value.code is ErrorCode.VALIDATION
+    # ...and the caller's staged change is untouched: no commit, no rollback,
+    # no flush, no DB write.
+    assert owner in db.dirty
+    assert owner.display_name == "Unsaved synthetic value"
+    assert "authenticated_clock" not in owner.__dict__
     assert _count(db, WorkflowRun) == 0
     db.rollback()
 
@@ -392,3 +436,794 @@ def test_p5_migration_is_additive_and_reversible_on_empty_schema(alembic_config,
     finally:
         engine.dispose()
     command.upgrade(alembic_config, "head")
+
+
+# =============================================================================
+# P5-F0 preventive fencing — transaction entry, writer lock, clocks, authority
+#
+# Every case uses the real migrated ``0008`` SQLite fixture from ``conftest``
+# (``engine``/``migrated_db``) or an independent file-backed migrated database,
+# plus synthetic seed rows only. Concurrency witnesses use deterministic
+# synchronization events (``threading.Event``) and instrumented causal
+# boundaries, never sleep-based scheduling.
+# =============================================================================
+
+#: Earlier than the synthetic session's ``created_at`` (``2026-11-01T00:00:00Z``).
+F0_AUTH_CLOCK_EARLY = datetime(2026, 10, 31, 23, 0, 0, tzinfo=UTC)
+F0_AUTH_CLOCK_AFTER_EXPIRY = datetime(2026, 12, 1, 0, 0, 0, tzinfo=UTC)
+MIGRATED_HEAD = "head"
+
+
+def _engine_for_url(url: str) -> Engine:
+    return create_db_engine(url)
+
+
+def _seed_file_database(tmp_path: Path, name: str) -> tuple[str, Engine, sessionmaker[Session]]:
+    """Create an independent migrated ``0008`` SQLite file with synthetic rows."""
+    url = f"sqlite:///{(tmp_path / name).as_posix()}"
+    config = Config(str(REPO_ROOT / "backend" / "migrations" / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, MIGRATED_HEAD)
+    engine = create_db_engine(url)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with factory() as session:
+        seed_demo_data(session, password=SEED_PASSWORD, now=CLOCK, iterations=1000)
+        session.commit()
+    return url, engine, factory
+
+
+def _clock_probe(moment: datetime) -> tuple[Callable[[], datetime], list[int]]:
+    """Deterministic authentication-clock provider plus its sample counter."""
+    samples: list[int] = []
+
+    def _provider() -> datetime:
+        samples.append(1)
+        return moment
+
+    return _provider, samples
+
+
+def _api_call(
+    db: Session,
+    doctor: Principal,
+    patient_id: str,
+    document_ids: tuple[str, ...],
+    *,
+    request_id: str,
+    auth_clock: Callable[[], datetime] | None = None,
+    observation_ids: tuple[str, ...] = (),
+    omissions: tuple[CandidateDoctorOmission, ...] = (),
+    as_of_utc: datetime = CLOCK,
+):
+    return create_run_foundation(
+        db,
+        principal=doctor,
+        patient_id=patient_id,
+        document_ids=document_ids,
+        observation_ids=observation_ids,
+        omissions=omissions,
+        client_request_id=request_id,
+        as_of_utc=as_of_utc,
+        auth_clock=auth_clock or (lambda: AUTH_CLOCK),
+    )
+
+
+def _f0_state(db: Session) -> tuple[int, int, int, int, int]:
+    return (
+        _count(db, WorkflowRun),
+        _count(db, RunSelectedDocument),
+        _count(db, RunSelectedObservation),
+        _count(db, RunSourceOmission),
+        db.scalar(
+            select(func.count())
+            .select_from(AuditEvent)
+            .where(AuditEvent.event_type == "workflow.run.started")
+        ),
+    )
+
+
+def test_f0_refuses_preexisting_read_transaction_without_touching_it(db: Session):
+    """F0-A / witness 11: a read-autobegin transaction is refused untouched."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "read-tx")
+    patient_id, document_id = owner.id, doc.id
+    # A plain SELECT autobegins a SQLAlchemy transaction (the historical shape:
+    # ORM reads completed, no DBAPI transaction open, no writer lock).
+    db.execute(select(Document.id).limit(1)).scalar_one()
+    assert db.in_transaction()
+    before = _f0_state(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(db, doctor, patient_id, (document_id,), request_id="f0-read-tx")
+    assert caught.value.status_code == 400
+    assert caught.value.code is ErrorCode.VALIDATION
+    assert caught.value.detail == CLEAN_SESSION_DETAIL
+    # The caller-owned transaction is still open and unmodified: F0 refused
+    # without committing, rolling back or flushing anything.
+    assert db.in_transaction()
+    assert not (db.new or db.dirty or db.deleted)
+    assert _f0_state(db) == before
+    db.rollback()
+
+
+def test_f0_refuses_pending_writes_and_keeps_caller_state_intact(db: Session):
+    """F0-A / witness 12: pending insert, update and delete are refused as-is."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "pending")
+    patient_id, document_id = owner.id, doc.id
+    _clean_boundary(db)
+
+    # pending UPDATE
+    owner.display_name = "Unsaved synthetic pending update"
+    with pytest.raises(ApiError) as caught:
+        _api_call(db, doctor, patient_id, (document_id,), request_id="f0-pending-update")
+    assert caught.value.status_code == 400 and caught.value.code is ErrorCode.VALIDATION
+    assert owner in db.dirty and owner.display_name == "Unsaved synthetic pending update"
+    db.rollback()
+
+    # pending INSERT
+    _clean_boundary(db)
+    extra = _document(db, owner, "pending-insert")  # commits its own rows
+    ghost = Document(
+        patient_id=owner.id,
+        uploaded_by_user_id=owner.assigned_doctor_id,
+        original_filename="ghost-synthetic.pdf",
+        stored_path="ghost-dummy.pdf",
+        mime_type="application/pdf",
+        sha256=sha256(b"ghost-synthetic").hexdigest(),
+        size_bytes=1,
+        extraction_status="verified",
+        document_patient_ref=owner.external_ref,
+        uploaded_at=AT,
+    )
+    # Pin every primitive *before* staging the pending row: this fixture session
+    # autoflushes, so loading an expired attribute afterwards would flush the
+    # staged insert and destroy the very state under test.
+    extra_id = extra.id
+    ghost_label = ghost.original_filename
+    db.add(ghost)
+    assert ghost in db.new
+    with pytest.raises(ApiError) as caught_insert:
+        _api_call(db, doctor, patient_id, (extra_id,), request_id="f0-pending-insert")
+    assert caught_insert.value.status_code == 400
+    # No flush happened: the staged row is still pending (never sent to SQLite).
+    assert ghost in db.new
+    db.rollback()
+    persisted = {row.original_filename for row in db.execute(select(Document)).scalars()}
+    assert ghost_label not in persisted
+
+    # pending DELETE
+    _clean_boundary(db)
+    doomed = db.get(Document, extra.id)
+    assert doomed is not None
+    db.delete(doomed)
+    assert doomed in db.deleted
+    with pytest.raises(ApiError) as caught_delete:
+        _api_call(db, doctor, patient_id, (extra.id,), request_id="f0-pending-delete")
+    assert caught_delete.value.status_code == 400
+    assert doomed in db.deleted
+    db.rollback()
+    assert _f0_state(db)[0] == 0
+
+
+def test_f0_samples_auth_clock_once_after_writer_lock_and_before_authority(
+    db: Session, engine: Engine
+):
+    """F0-B / F0-C / witness 9: clock sampled once, strictly after ``BEGIN IMMEDIATE``."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "clock-order")
+    patient_id, document_id = owner.id, doc.id
+    _clean_boundary(db)
+    order: list[str] = []
+
+    provider, samples = _clock_probe(AUTH_CLOCK)
+
+    def _provider() -> datetime:
+        order.append("clock")
+        return provider()
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def _watch(conn, _cursor, statement, _params, _ctx, _many) -> None:
+        if statement.lstrip().upper().startswith("BEGIN IMMEDIATE"):
+            # A real writer lock exists at this point: the DBAPI transaction is
+            # open even though the pysqlite driver is in implicit mode.
+            assert conn.connection.dbapi_connection.in_transaction is True
+            order.append("lock")
+
+    try:
+        receipt = _api_call(
+            db, doctor, patient_id, (document_id,), request_id="f0-clock", auth_clock=_provider
+        )
+    finally:
+        event.remove(engine, "after_cursor_execute", _watch)
+    db.commit()
+
+    assert len(samples) == 1, "the authentication clock must be sampled exactly once"
+    assert order[0] == "lock", f"writer lock must precede the clock sample: {order}"
+    assert order[1] == "clock"
+    assert receipt.run_id
+    # The historical evaluation clock is what was persisted, not the auth clock.
+    run = db.get(WorkflowRun, receipt.run_id)
+    assert run is not None and run.as_of_utc == "2026-11-14T12:00:00Z"
+
+
+def _migrated_factory(tmp_path: Path, name: str) -> tuple[Engine, sessionmaker[Session]]:
+    """Independent migrated ``0008`` SQLite file seeded with synthetic rows."""
+    url = f"sqlite:///{(tmp_path / name).as_posix()}"
+    config = Config(str(REPO_ROOT / "backend" / "migrations" / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, MIGRATED_HEAD)
+    engine = create_db_engine(url)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with factory() as session:
+        seed_demo_data(session, password=SEED_PASSWORD, now=CLOCK, iterations=1000)
+        session.commit()
+    return engine, factory
+
+
+def _doctor_in(session: Session, username: str = "demo_doctor") -> Principal:
+    return _doctor(session, username)
+
+
+def _selection_in(session: Session, label: str) -> tuple[str, str, tuple[str, ...]]:
+    """Create one verified synthetic document and return ids for F0."""
+    owner = session.execute(
+        select(Patient).where(Patient.external_ref == "DEMO-A-001")
+    ).scalar_one()
+    document = _document(session, owner, label)
+    observations = tuple(
+        session.execute(select(Observation.id).where(Observation.patient_id == owner.id))
+        .scalars()
+        .all()
+    )
+    return owner.id, document.id, observations
+
+
+def test_f0_lock_contention_returns_503_without_sampling_the_clock(tmp_path: Path):
+    """F0-F / witness 10: verified contention only, and the clock is never sampled."""
+    engine, factory = _migrated_factory(tmp_path, "f0_busy.db")
+    holder = create_db_engine(f"sqlite:///{(tmp_path / 'f0_busy.db').as_posix()}")
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "busy")
+        provider, samples = _clock_probe(AUTH_CLOCK)
+        with holder.connect() as lock_connection:
+            lock_connection.exec_driver_sql("BEGIN IMMEDIATE")
+            with factory() as session, pytest.raises(ApiError) as caught:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id,),
+                    request_id="f0-busy",
+                    observation_ids=observations,
+                    auth_clock=provider,
+                )
+        assert caught.value.status_code == 503
+        assert caught.value.code is ErrorCode.DATABASE_BUSY
+        assert caught.value.headers == {"Retry-After": "1"}
+        assert samples == [], "lock acquisition failure must not sample the clock"
+        # The refused call left no partial state and no held lock.
+        with factory() as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+    finally:
+        holder.dispose()
+        engine.dispose()
+
+
+def test_f0_non_contention_operational_errors_are_not_masked(tmp_path: Path):
+    """F0-F / witness 17: schema/readonly failures propagate, only BUSY is 503."""
+    engine, factory = _migrated_factory(tmp_path, "f0_schema.db")
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "schema")
+        with factory() as session:
+            session.execute(text("DROP TABLE run_selected_observation"))
+            session.commit()
+        with factory() as session, pytest.raises(OperationalError) as caught:
+            _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="f0-schema",
+                observation_ids=observations,
+            )
+        # A missing table is never reported as database contention.
+        assert _is_sqlite_lock_contention(caught.value) is False
+        assert not isinstance(caught.value, ApiError)
+    finally:
+        engine.dispose()
+
+
+def test_f0_clean_entry_rejects_unsupported_connection_ownership(db: Session):
+    """F0-A: an arrangement that cannot hold the writer lock is refused neutrally."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "ownership")
+    patient_id, document_id = owner.id, doc.id
+    _clean_boundary(db)
+    with db.connection().begin_nested(), pytest.raises(ApiError) as caught:
+        _api_call(db, doctor, patient_id, (document_id,), request_id="f0-nested")
+    assert caught.value.status_code == 400
+    assert caught.value.code is ErrorCode.VALIDATION
+    db.rollback()
+    assert _f0_state(db)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "auth_clock",
+    [
+        pytest.param(lambda: "2026-11-14T12:10:00Z", id="not-a-datetime"),
+        pytest.param(lambda: datetime(2026, 11, 14, 12, 10), id="naive"),
+        pytest.param(lambda: None, id="none"),
+    ],
+)
+def test_f0_rejects_invalid_auth_clock_without_partial_persistence(
+    db: Session, auth_clock: Callable[[], object]
+):
+    """F0-C: invalid/naive clock values never persist anything."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "bad-clock")
+    patient_id, document_id = owner.id, doc.id
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(
+            db, doctor, patient_id, (document_id,), request_id="f0-bad-clock", auth_clock=auth_clock
+        )
+    assert caught.value.status_code == 400
+    assert caught.value.code is ErrorCode.VALIDATION
+    assert _f0_state(db) == (0, 0, 0, 0, 0)
+
+
+def test_f0_rejects_non_callable_auth_clock(db: Session):
+    """F0-C: a non-callable provider is a neutral validation error."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "non-callable")
+    patient_id, document_id = owner.id, doc.id
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(
+            db,
+            doctor,
+            patient_id,
+            (document_id,),
+            request_id="f0-non-callable",
+            auth_clock=AUTH_CLOCK,
+        )
+    assert caught.value.status_code == 400
+    assert caught.value.code is ErrorCode.VALIDATION
+
+
+@pytest.mark.parametrize("mode", ["session_revoked", "user_disabled", "role_downgraded"])
+def test_f0_live_authority_refusals_write_nothing(db: Session, mode: str):
+    """F0-D / witness 6: revocation, deactivation and downgrade are refused live."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "authority")
+    patient_id, document_id = owner.id, doc.id
+    stored_user = db.get(User, doctor.user_id)
+    stored_session = db.get(UserSession, doctor.session_id)
+    assert stored_user is not None and stored_session is not None
+    before = _f0_state(db)
+    if mode == "session_revoked":
+        db.execute(
+            text("UPDATE session SET revoked_at = :ts WHERE id = :sid"),
+            {"ts": "2026-11-14T11:00:00Z", "sid": doctor.session_id},
+        )
+        db.commit()
+    elif mode == "user_disabled":
+        stored_user.is_active = 0
+        db.commit()
+    else:
+        # A doctor row cannot hold a patient scope, so the downgrade stays
+        # CHECK-satisfiable by moving to ``demo_admin`` instead of ``patient``.
+        db.execute(
+            text("UPDATE user SET role = :role WHERE id = :uid"),
+            {"role": Role.DEMO_ADMIN.value, "uid": doctor.user_id},
+        )
+        db.commit()
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(db, doctor, patient_id, (document_id,), request_id=f"f0-{mode}")
+    expected = 403
+    assert caught.value.status_code == expected
+    assert _f0_state(db) == before
+
+
+def test_f0_patient_reassignment_and_invalid_source_are_refused(db: Session):
+    """F0-D / witness 7: reassignment and invalid source selection are refused."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "reassign")
+    patient_id, document_id = owner.id, doc.id
+    other_doctor = db.execute(
+        select(User)
+        .where(User.username == "demo_doctor_unassigned")
+        .execution_options(populate_existing=True)
+    ).scalar_one()
+    assert other_doctor.id != patient_id
+    db.execute(
+        text("UPDATE patient SET assigned_doctor_id = :did WHERE id = :pid"),
+        {"did": other_doctor.id, "pid": patient_id},
+    )
+    db.commit()
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(db, doctor, patient_id, (document_id,), request_id="f0-reassigned")
+    assert caught.value.status_code in {403, 404}
+    assert _f0_state(db)[0] == 0
+
+
+def test_f0_rejects_non_synthetic_patient(db: Session):
+    """F0-D: a non-synthetic patient is refused under the lock."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "non-synthetic")
+    patient_id, document_id = owner.id, doc.id
+    db.connection().exec_driver_sql("PRAGMA ignore_check_constraints = ON")
+    db.execute(
+        text("UPDATE patient SET data_source = 'clinical_export' WHERE id = :pid"),
+        {"pid": patient_id},
+    )
+    db.commit()
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(db, doctor, patient_id, (document_id,), request_id="f0-non-synthetic")
+    assert caught.value.status_code == 403
+    assert _f0_state(db)[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("auth_clock_value", "expected_status"),
+    [
+        pytest.param(F0_AUTH_CLOCK_EARLY, 403, id="before-session-created"),
+        pytest.param(F0_AUTH_CLOCK_AFTER_EXPIRY, 403, id="at-session-expiry"),
+    ],
+)
+def test_f0_authentication_clock_bounds_the_session_window(
+    db: Session, auth_clock_value: datetime, expected_status: int
+):
+    """F0-D / witness 5+8: only the live authentication clock gates the session."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "window")
+    patient_id, document_id = owner.id, doc.id
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(
+            db,
+            doctor,
+            patient_id,
+            (document_id,),
+            request_id="f0-window",
+            auth_clock=lambda: auth_clock_value,
+        )
+    assert caught.value.status_code == expected_status
+    assert _f0_state(db) == (0, 0, 0, 0, 0)
+
+
+def test_f0_historical_clock_cannot_extend_session_validity(db: Session):
+    """F0-D / witness 8: a valid-looking historical ``as_of_utc`` authenticates nothing."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "historical")
+    patient_id, document_id = owner.id, doc.id
+    stored_session = db.get(UserSession, doctor.session_id)
+    assert stored_session is not None
+    stored_session.expires_at = "2026-11-14T11:00:00Z"
+    db.commit()
+    _clean_boundary(db)
+    assert not db.in_transaction()
+    # as_of_utc is *inside* the window; the sampled auth clock is not.
+    with pytest.raises(ApiError) as caught:
+        _api_call(
+            db, doctor, patient_id, (document_id,), request_id="f0-historical", as_of_utc=CLOCK
+        )
+    assert caught.value.status_code == 403
+    assert _f0_state(db) == (0, 0, 0, 0, 0)
+
+
+def test_f0_stale_identity_map_authority_is_not_accepted(db: Session):
+    """F0-D / witness 16: a cached ORM instance cannot satisfy live authority."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "stale-identity")
+    patient_id, document_id = owner.id, doc.id
+    # Warm the identity map with a live session, then revoke it out-of-band.
+    assert db.get(UserSession, doctor.session_id) is not None
+    db.execute(
+        text("UPDATE session SET revoked_at = :ts WHERE id = :sid"),
+        {"ts": "2026-11-14T11:00:00Z", "sid": doctor.session_id},
+    )
+    db.commit()
+    # Re-loading the row must reflect the revocation, not the cached instance
+    # (the atomic object that was already in the identity map).
+    assert db.get(UserSession, doctor.session_id).revoked_at is not None
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(db, doctor, patient_id, (document_id,), request_id="f0-stale")
+    assert caught.value.status_code == 403
+    assert _f0_state(db)[0] == 0
+
+
+def test_f0_replay_conflict_and_invalid_input_keep_existing_semantics(db: Session):
+    """F0-E / witness 13: replay, conflict and invalid-input behaviour is unchanged."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "replay-conflict")
+    patient_id, document_id = owner.id, doc.id
+    _clean_boundary(db)
+    first = _api_call(db, doctor, patient_id, (document_id,), request_id="f0-replay")
+    db.commit()
+    _clean_boundary(db)
+    second = _api_call(db, doctor, patient_id, (document_id,), request_id="f0-replay")
+    db.commit()
+    assert second.run_id == first.run_id and second.replayed is True
+    assert _f0_state(db)[0] == 1
+
+    # Same request key, different historical evaluation clock -> 409 conflict.
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as conflict:
+        _api_call(
+            db,
+            doctor,
+            patient_id,
+            (document_id,),
+            request_id="f0-replay",
+            as_of_utc=CLOCK + timedelta(days=1),
+        )
+    assert conflict.value.status_code == 409
+    assert conflict.value.code is ErrorCode.IDEMPOTENCY_CONFLICT
+    assert _f0_state(db)[0] == 1
+
+    # Invalid input is rejected before any lock or write.
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as invalid:
+        _api_call(db, doctor, patient_id, (document_id, document_id), request_id="f0-invalid")
+    assert invalid.value.status_code == 400
+    assert invalid.value.code is ErrorCode.VALIDATION
+
+
+def test_f0_successful_return_leaves_commit_and_rollback_to_the_caller(db: Session):
+    """F0-E / witness 14: success is uncommitted; caller commit and rollback both work."""
+    owner, doctor = _patient(db), _doctor(db)
+    doc = _document(db, owner, "ownership-boundary")
+    patient_id, document_id = owner.id, doc.id
+    _clean_boundary(db)
+    receipt = _api_call(db, doctor, patient_id, (document_id,), request_id="f0-caller-rollback")
+    # F0 never commits: the run exists only inside the caller's transaction.
+    assert db.in_transaction()
+    assert db.get(WorkflowRun, receipt.run_id) is not None
+    db.rollback()
+    assert _f0_state(db) == (0, 0, 0, 0, 0)
+
+    _clean_boundary(db)
+    kept = _api_call(db, doctor, patient_id, (document_id,), request_id="f0-caller-commit")
+    db.commit()
+    _clean_boundary(db)
+    assert db.get(WorkflowRun, kept.run_id) is not None
+    assert _f0_state(db)[0] == 1
+
+
+def test_f0_hold_writer_lock_blocks_competing_writer_until_caller_commits(tmp_path: Path):
+    """F0-B / witness 2: the held writer lock is a real cross-connection fence."""
+    engine, factory = _migrated_factory(tmp_path, "f0_hold.db")
+    competitor = create_engine(
+        f"sqlite:///{(tmp_path / 'f0_hold.db').as_posix()}",
+        connect_args={"check_same_thread": False, "timeout": 0.05},
+        future=True,
+    )
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "hold")
+        with factory() as f0_session:
+            receipt = _api_call(
+                f0_session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="f0-hold",
+                observation_ids=observations,
+            )
+            assert receipt.run_id
+            # While F0's caller still owns the transaction, a competing writer
+            # on an independent connection cannot acquire the lock.
+            with competitor.connect() as other, pytest.raises(OperationalError) as caught:
+                other.exec_driver_sql(
+                    "INSERT INTO audit_event (id, event_type, actor_type, actor_id, "
+                    "outcome, created_at) VALUES ('x', 'y', 'user', NULL, 'OK', 't')"
+                )
+            assert _is_sqlite_lock_contention(caught.value) is True
+            f0_session.commit()
+        with factory() as observer:
+            assert len(observer.execute(select(WorkflowRun)).scalars().all()) == 1
+    finally:
+        competitor.dispose()
+        engine.dispose()
+
+
+def test_f0_mid_persistence_failure_leaves_no_partial_state(db: Session, engine: Engine):
+    """F0-E / witness 15: an unexpected mid-persist failure rolls back F0 only."""
+    owner, doctor = _patient(db), _doctor(db)
+    original = _document(db, owner, "partial-original", terminal=True)
+    recovered = _document(db, owner, "partial-recovered", parent=original)
+    patient_id, document_id = owner.id, recovered.id
+    omission = CandidateDoctorOmission(terminal_document_id=original.id, reason_code=REASON)
+    _clean_boundary(db)
+
+    def _explode(_conn, _cursor, statement, _params, _ctx, _many) -> None:
+        if statement.lstrip().upper().startswith("INSERT INTO RUN_SOURCE_OMISSION"):
+            raise RuntimeError("injected mid-persistence failure")
+
+    event.listen(engine, "before_cursor_execute", _explode)
+    try:
+        with pytest.raises(RuntimeError):
+            _api_call(
+                db,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id="f0-partial",
+                omissions=(omission,),
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", _explode)
+
+    # F0 rolled back its own transaction: no run, manifest, omission or audit.
+    assert _f0_state(db) == (0, 0, 0, 0, 0)
+    db.rollback()
+    stored = db.execute(
+        select(VerificationIssue).where(VerificationIssue.document_id == original.id)
+    ).scalar_one()
+    assert stored.state == "open"
+
+
+def test_f0_session_expiry_during_writer_lock_acquisition_fails_closed(tmp_path: Path):
+    """Witness 5: a session expiring while F0 waits at the lock boundary is refused.
+
+    F0 is paused at the causal boundary *in front of* ``BEGIN IMMEDIATE`` — the
+    instant where the historical implementation would have already accepted the
+    stale session. An independent connection shortens the stored session window
+    past the sampled authentication instant, so F0 must fail closed with no run.
+    """
+    db_path = tmp_path / "f0_expiry_lock.db"
+    engine, factory = _migrated_factory(tmp_path, "f0_expiry_lock.db")
+    at_lock = threading.Event()
+    expiry_committed = threading.Event()
+    state: dict[str, Any] = {"paused": False}
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _pause_before_lock(_conn, _cursor, statement, _params, _ctx, _many) -> None:
+        if statement.lstrip().upper().startswith("BEGIN IMMEDIATE") and not state["paused"]:
+            state["paused"] = True
+            at_lock.set()
+            assert expiry_committed.wait(timeout=10.0), "expiry update timed out"
+
+    try:
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, "expiry-lock")
+        result: dict[str, Any] = {}
+
+        def _worker() -> None:
+            try:
+                with factory() as session:
+                    receipt = _api_call(
+                        session,
+                        doctor,
+                        patient_id,
+                        (document_id,),
+                        request_id="f0-expiry-lock",
+                        observation_ids=observations,
+                    )
+                    session.commit()
+                    result["run_id"] = receipt.run_id
+            except BaseException as exc:  # pragma: no cover - thread error capture
+                result["error"] = exc
+                at_lock.set()
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        assert at_lock.wait(timeout=10.0), "F0 never reached the writer lock"
+        # The session window is shortened past the sampled authentication
+        # instant while F0 is still waiting: the stored row, not a cached
+        # instance, must decide the outcome.
+        raw = sqlite3.connect(db_path)
+        try:
+            raw.execute(
+                "UPDATE session SET expires_at = ? WHERE id = ?",
+                (format_utc(CLOCK), doctor.session_id),
+            )
+            raw.commit()
+        finally:
+            raw.close()
+        expiry_committed.set()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert isinstance(result.get("error"), ApiError), result
+        assert result["error"].status_code == 403
+        assert "run_id" not in result
+        with factory() as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+            assert (
+                observer.execute(
+                    select(AuditEvent).where(AuditEvent.event_type == "workflow.run.started")
+                )
+                .scalars()
+                .all()
+                == []
+            )
+    finally:
+        engine.dispose()
+
+
+def test_f0_unselected_or_foreign_source_is_refused_without_writes(db: Session):
+    """Witness 7 (source half): a source outside the patient's scope is refused."""
+    owner, doctor = _patient(db), _doctor(db)
+    other = _patient(db, "DEMO-B-001")
+    foreign = _document(db, other, "foreign-source")
+    patient_id, foreign_id = owner.id, foreign.id
+    _clean_boundary(db)
+    with pytest.raises(ApiError) as caught:
+        _api_call(db, doctor, patient_id, (foreign_id,), request_id="f0-foreign-source")
+    assert caught.value.status_code in {403, 404, 409}
+    assert _f0_state(db) == (0, 0, 0, 0, 0)
+
+
+@pytest.mark.parametrize("journal_mode", ["DELETE", "WAL"])
+def test_f0_fencing_and_clean_entry_hold_in_each_journal_mode(tmp_path: Path, journal_mode: str):
+    """Witness 2 + 17 in both rollback-journal and WAL modes where supported."""
+    db_path = tmp_path / f"f0_{journal_mode.lower()}.db"
+    engine, factory = _migrated_factory(tmp_path, db_path.name)
+    try:
+        raw = sqlite3.connect(db_path)
+        try:
+            active = raw.execute(f"PRAGMA journal_mode = {journal_mode}").fetchone()[0]
+            assert active.upper() == journal_mode
+        finally:
+            raw.close()
+
+        with factory() as setup:
+            doctor = _doctor_in(setup)
+            patient_id, document_id, observations = _selection_in(setup, journal_mode.lower())
+
+        with factory() as session:
+            # A read transaction is still refused in this journal mode.
+            session.execute(select(WorkflowRun.id).limit(1)).scalar_one_or_none()
+            with pytest.raises(ApiError) as caught:
+                _api_call(
+                    session,
+                    doctor,
+                    patient_id,
+                    (document_id,),
+                    request_id=f"f0-{journal_mode}-clean",
+                    observation_ids=observations,
+                )
+            assert caught.value.status_code == 400
+            session.rollback()
+
+        with factory() as session:
+            receipt = _api_call(
+                session,
+                doctor,
+                patient_id,
+                (document_id,),
+                request_id=f"f0-{journal_mode}-run",
+                observation_ids=observations,
+            )
+            assert receipt.run_id
+            # The writer lock taken by F0 is a real cross-connection fence.
+            competitor = create_engine(
+                f"sqlite:///{db_path.as_posix()}",
+                connect_args={"check_same_thread": False, "timeout": 0.05},
+                future=True,
+            )
+            try:
+                with competitor.connect() as other, pytest.raises(OperationalError) as busy:
+                    other.exec_driver_sql(
+                        "INSERT INTO audit_event (id, event_type, actor_type, actor_id, "
+                        "outcome, created_at) VALUES ('x', 'y', 'user', NULL, 'OK', 't')"
+                    )
+                assert _is_sqlite_lock_contention(busy.value) is True
+            finally:
+                competitor.dispose()
+            session.commit()
+        with factory() as observer:
+            assert len(observer.execute(select(WorkflowRun)).scalars().all()) == 1
+    finally:
+        engine.dispose()

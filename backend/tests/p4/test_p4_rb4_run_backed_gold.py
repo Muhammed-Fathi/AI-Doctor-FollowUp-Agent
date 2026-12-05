@@ -34,7 +34,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -87,6 +87,9 @@ from app.services.seed import seed_demo_data
 
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
 CLOCK_ISO = "2026-11-14T12:00:00Z"
+#: Live authentication clock injected into F0 (``F0-C``), distinct from the
+#: historical evaluation clock ``CLOCK`` and inside the synthetic session window.
+AUTH_CLOCK = CLOCK + timedelta(minutes=10)
 AT_ISO = "2026-06-14T08:00:00Z"
 SEED_PASSWORD = "rb4-synthetic-only-seed"
 GOLD_DIR = REPO_ROOT / "data" / "synthetic" / "golden_cases"
@@ -379,6 +382,14 @@ def _start(
     return_receipt: bool = False,
 ):
     with Session(engine) as db:
+        # ``F0-A``: the fixture session above still holds the seeded read
+        # transaction (the fixtures load ORM rows through it), and ``sandbox``
+        # is a *different* session. End only that read transaction here so the
+        # clean-session contract is satisfied deliberately rather than by luck;
+        # a pending fixture write fails loudly instead of being flushed.
+        assert not (db.new or db.dirty or db.deleted)
+        if db.in_transaction():
+            db.rollback()
         receipt = create_run_foundation(
             db,
             principal=doctor,
@@ -388,6 +399,7 @@ def _start(
             omissions=(),
             client_request_id=request_id,
             as_of_utc=CLOCK,
+            auth_clock=lambda: AUTH_CLOCK,
         )
         db.commit()
         return receipt if return_receipt else receipt.run_id
@@ -1301,6 +1313,12 @@ def test_rb4_03_gold_c_initial_pending_document_is_refused_before_run(sandbox, e
         "document_not_verified",
     }
 
+    # ``sync_issues`` is a real P3 setup write on this fixture session. Commit
+    # it (setup writes are durable by contract) so the F0 writer-lock request
+    # in the next session is not blocked by an uncommitted fixture transaction;
+    # nothing is committed inside F0 itself and the refused call still writes
+    # nothing.
+    db.commit()
     before = (
         _review_snapshot(db),
         _count(db, WorkflowRun),

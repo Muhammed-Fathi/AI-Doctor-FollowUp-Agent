@@ -80,6 +80,23 @@ from app.services.seed import seed_demo_data
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
 CLOCK_ISO = "2026-11-14T12:00:00Z"
 AT_ISO = "2026-06-14T08:00:00Z"
+#: Live authentication clock injected into F0 (``F0-C``): a present-day instant
+#: inside the synthetic session window, independent of the historical ``CLOCK``.
+AUTH_CLOCK = CLOCK + timedelta(minutes=10)
+
+
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a fixture read transaction before calling F0 (``F0-A``).
+
+    F0 acquires the writer lock itself and therefore refuses a session that
+    already holds a transaction, including the read-autobegin transaction a
+    ``SELECT``/expired-attribute access creates. Identifiers are pinned before
+    the call, pending writes are asserted absent (never flushed), and only a
+    read transaction is ended here.
+    """
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
 
 
 @pytest.fixture()
@@ -229,6 +246,7 @@ def _start_and_gate(
     req_id: str = "rb3-run",
     clock: datetime = CLOCK,
 ) -> str:
+    _clean_boundary(db)
     rec = create_run_foundation(
         db,
         principal=doctor,
@@ -238,6 +256,7 @@ def _start_and_gate(
         omissions=(),
         client_request_id=req_id,
         as_of_utc=clock,
+        auth_clock=lambda: AUTH_CLOCK,
     )
     db.commit()
     with Session(engine) as gdb:
@@ -375,15 +394,18 @@ def test_rb3_02_to_06_gate_and_lock_failures_write_nothing(
     """RB3-02..06: missing/stale/halt/unavailable F1 gate -> 409; BEGIN IMMEDIATE OperationalError -> 503."""
     db, patient_id, doctor = scoped
     doc, facts = _verified_doc(db, patient_id, tmp_path, "gate-fail")
+    document_id = doc.id
+    _clean_boundary(db)
     rec = create_run_foundation(
         db,
         principal=doctor,
         patient_id=patient_id,
-        document_ids=(doc.id,),
+        document_ids=(document_id,),
         observation_ids=(),
         omissions=(),
         client_request_id="rb3-no-gate",
         as_of_utc=CLOCK,
+        auth_clock=lambda: AUTH_CLOCK,
     )
     db.commit()
     before = _counts(db)
@@ -1334,15 +1356,18 @@ def test_rb3_79_97_98_provenance_stored_lineage_proved_superseded_facts_and_excl
     unsup_doc, unsup_facts = _verified_doc(db, patient_id, tmp_path, "unsup-rej")
     db.commit()
     with Session(engine) as gdb:
+        unsup_doc_id, obs_self_id = unsup_doc.id, obs_self.id
+        _clean_boundary(gdb)
         rec_unsup = create_run_foundation(
             gdb,
             principal=doctor,
             patient_id=patient_id,
-            document_ids=(unsup_doc.id,),
-            observation_ids=(obs_self.id,),
+            document_ids=(unsup_doc_id,),
+            observation_ids=(obs_self_id,),
             omissions=(),
             client_request_id="rb3-97-unsup",
             as_of_utc=CLOCK,
+            auth_clock=lambda: AUTH_CLOCK,
         )
         gdb.commit()
         uf = gdb.get(ExtractedFact, unsup_facts["unit"].id)
@@ -2756,15 +2781,18 @@ def test_rb3_i04_remaining_matrix_items_12_22_32_47_49_74(scoped, engine, tmp_pa
     no_rdate_doc, _ = _verified_doc(db, patient_id, tmp_path, "nordate", report_date=None)
     db.commit()
     with get_session_factory(engine)() as gate_s:
+        no_rdate_doc_id, cur_obs_id = no_rdate_doc.id, cur_obs.id
+        _clean_boundary(gate_s)
         r74 = create_run_foundation(
             gate_s,
             principal=doctor,
             patient_id=patient_id,
-            document_ids=(no_rdate_doc.id,),
-            observation_ids=(cur_obs.id,),
+            document_ids=(no_rdate_doc_id,),
+            observation_ids=(cur_obs_id,),
             omissions=(),
             client_request_id="rb3-74",
             as_of_utc=CLOCK,
+            auth_clock=lambda: AUTH_CLOCK,
         )
         gate_s.commit()
         gate_74 = evaluate_run_verification_gate(

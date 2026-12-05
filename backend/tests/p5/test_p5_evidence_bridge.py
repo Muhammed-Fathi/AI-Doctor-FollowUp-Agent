@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -33,6 +33,24 @@ from app.services.p5_run_gate import evaluate_run_verification_gate
 from app.services.seed import seed_demo_data
 
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
+#: Live authentication clock injected into F0 (``F0-C``), distinct from the
+#: historical evaluation clock ``CLOCK``.
+AUTH_CLOCK = CLOCK + timedelta(minutes=10)
+
+
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a fixture read transaction before calling F0 (``F0-A``).
+
+    F0 acquires SQLite's writer lock itself, so it refuses a session that
+    already holds a transaction (including a read-autobegin transaction from a
+    fixture ``SELECT``). Pending fixture writes are asserted absent, never
+    flushed; only a read transaction is ended here.
+    """
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
+
+
 AT = "2026-06-14T08:00:00Z"
 
 
@@ -152,6 +170,7 @@ def _start(
     document_id: str,
     observation_ids: tuple[str, ...] = (),
 ) -> str:
+    _clean_boundary(db)
     run = create_run_foundation(
         db,
         principal=doctor,
@@ -161,6 +180,7 @@ def _start(
         omissions=(),
         client_request_id="f2-synthetic-start",
         as_of_utc=CLOCK,
+        auth_clock=lambda: AUTH_CLOCK,
     )
     db.commit()
     return run.run_id

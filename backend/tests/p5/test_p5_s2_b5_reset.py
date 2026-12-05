@@ -13,13 +13,21 @@ Explicitly distinguishes:
   direct callers, caller-owned transaction non-mutation, strict lock-contention
   classification for ``503 E_DATABASE_BUSY`` + ``Retry-After: 1``, rollback on
   mid-reset failure, zero disk-file deletion), from
-- **Unresolved F0 race (`B5_F0_FENCING=OPEN`)**: unmodified
-  ``create_run_foundation`` (zero production HTTP callers) lacks
-  ``BEGIN IMMEDIATE``. Under default ``pysqlite`` ``isolation_level=""``, a
-  sibling reset can commit between F0's read checks and F0's first
-  ``INSERT INTO workflow_run`` (which succeeds on reseeded deterministic UUIDs
-  before an incidental downstream FK failure on ``run_selected_document``), and
-  a sibling session revocation can commit a run outright without error.
+- **F0 preventive fencing (`F0_PREVENTIVE_FENCING` candidate)**: the historical
+  evidence below stays documented verbatim, but the two open-race witnesses are
+  now converted into preventive-fencing regression assertions. The historical
+  race was: unmodified ``create_run_foundation`` (zero production HTTP callers)
+  lacked ``BEGIN IMMEDIATE``, so under default ``pysqlite``
+  ``isolation_level=""`` a sibling reset could commit between F0's read checks
+  and F0's first ``INSERT INTO workflow_run`` (which used to succeed on
+  reseeded deterministic UUIDs before an incidental downstream FK failure on
+  ``run_selected_document``), and a sibling session revocation could commit a
+  durable unauthorized run outright.
+  F0 now samples its live authentication clock and validates stored authority
+  and sources only *after* acquiring the SQLite writer lock, so the same
+  interleavings must fail closed: a stale reset gap refuses with a neutral
+  ``403`` and persists nothing, and a revocation that commits before the lock
+  acquisition makes F0 refuse instead of writing a ghost run.
 """
 
 from __future__ import annotations
@@ -41,7 +49,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, event, select, text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.v1.auth.dependencies import current_time
@@ -66,7 +74,9 @@ from app.db.models import (
     ReviewEvaluation,
     ReviewItem,
     RunGateEvaluation,
+    RunSelectedDocument,
     RunSelectedObservation,
+    RunSourceOmission,
     User,
     UserSession,
     VerificationIssue,
@@ -98,6 +108,26 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATIONS_DIR = REPO_ROOT / "backend" / "migrations"
 
 BASE_NOW = datetime(2026, 11, 14, 12, 0, 0, tzinfo=UTC)
+#: Live authentication clock injected into F0 (``F0-C``). Deliberately *not*
+#: ``BASE_NOW``: it is a separate present-day authentication instant inside the
+#: synthetic session window, so a historical evaluation clock can never be the
+#: thing that validates a live session.
+F0_AUTH_CLOCK = BASE_NOW + timedelta(minutes=10)
+
+
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a fixture read transaction before calling F0 (``F0-A``).
+
+    F0 acquires SQLite's writer lock itself, so it refuses a session that
+    already holds a transaction, including the read-autobegin transaction a
+    fixture ``SELECT`` creates. Pending fixture writes are asserted absent
+    (never flushed); only a read transaction is ended here.
+    """
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
+
+
 SEED_PASSWORD = "synthetic-reset-test-password-1!"
 NEXT_SEED_PASSWORD = "synthetic-reset-next-password-2!"
 REQUEST_ID = "77777777-7777-4777-8777-777777777777"
@@ -822,6 +852,7 @@ def test_post_reset_login_and_f0_foundation_creation_then_refuses_second_reset(
             session.commit()
 
         with factory() as session:
+            _clean_boundary(session)
             receipt = create_run_foundation(
                 session,
                 principal=doc_principal,
@@ -831,6 +862,7 @@ def test_post_reset_login_and_f0_foundation_creation_then_refuses_second_reset(
                 omissions=(),
                 client_request_id="req-post-reset-f0-001",
                 as_of_utc=BASE_NOW,
+                auth_clock=lambda: F0_AUTH_CLOCK,
             )
             session.commit()
             assert receipt.run_id
@@ -1009,6 +1041,7 @@ def test_migrated_0008_full_f0_f1_rb3_chain_refuses_reset_and_preserves_rows(
             session.commit()
 
         with factory() as session:
+            _clean_boundary(session)
             f0 = create_run_foundation(
                 session,
                 principal=doc_principal,
@@ -1018,6 +1051,7 @@ def test_migrated_0008_full_f0_f1_rb3_chain_refuses_reset_and_preserves_rows(
                 omissions=(),
                 client_request_id="req-rb3-chain-001",
                 as_of_utc=BASE_NOW,
+                auth_clock=lambda: F0_AUTH_CLOCK,
             )
             session.commit()
 
@@ -1857,23 +1891,37 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
                     omissions=(),
                     client_request_id=f"req-empty-{journal_mode.lower()}-001",
                     as_of_utc=BASE_NOW,
+                    auth_clock=lambda: F0_AUTH_CLOCK,
                 )
             assert empty_err.value.status_code == 409
             assert empty_err.value.code is ErrorCode.VALIDATION
             session.rollback()
 
-        # (2) Pre-INSERT TOCTOU race with a real verified document: F0 runs unfenced.
-        f0_ready_to_insert = threading.Event()
-        reset_finished = threading.Event()
+        # (2) HISTORICAL F0 OPEN RACE -> PREVENTIVE FENCING ASSERTION.
+        #
+        # Historical evidence (retained verbatim in PHASE_5_REPORT.md): F0 used
+        # to read authority/sources with no writer lock, so a sibling reset could
+        # commit inside that gap; F0 then inserted ``workflow_run`` past the
+        # deleted session and only an incidental downstream FK aborted the call.
+        #
+        # The same interleaving is now driven at the *first available
+        # instrumented boundary inside F0*, i.e. the ``BEGIN IMMEDIATE`` writer
+        # lock. Two sub-stages are exercised so a regression at either point is
+        # named explicitly:
+        #   (2a) reset commits *before* F0 acquires the lock (the original gap);
+        #   (2b) reset is attempted *while* F0 holds the lock (post-lock).
+        lock_seen = threading.Event()
+        release_f0 = threading.Event()
         hook_state: dict[str, Any] = {
-            "mode": "pre_insert",
+            "mode": "gate_lock",
             "paused": False,
-            "in_tx_before_insert": None,
+            "writer_lock_held": None,
             "workflow_run_insert_succeeded": False,
+            "workflow_run_insert_attempted": False,
         }
 
         @event.listens_for(engine_f0, "before_cursor_execute")
-        def _pause_before_workflow_run_insert(
+        def _pause_before_writer_lock(
             conn: Any,
             _cursor: Any,
             statement: str,
@@ -1882,17 +1930,20 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
             _many: bool,
         ) -> None:
             upper = statement.lstrip().upper()
-            if (
-                hook_state["mode"] == "pre_insert"
-                and not hook_state["paused"]
-                and upper.startswith("INSERT INTO WORKFLOW_RUN")
-            ):
-                hook_state["paused"] = True
-                hook_state["in_tx_before_insert"] = bool(
+            if hook_state["mode"] == "gate_lock" and not hook_state["paused"]:
+                if upper.startswith("BEGIN IMMEDIATE"):
+                    # Gated *before* the lock statement runs: this is exactly the
+                    # historical read/validate window, expressed as one causal
+                    # boundary instead of a sleep.
+                    hook_state["paused"] = True
+                    lock_seen.set()
+                    assert release_f0.wait(timeout=10.0), "F0 release timed out"
+                return
+            if upper.startswith("INSERT INTO WORKFLOW_RUN"):
+                hook_state["workflow_run_insert_attempted"] = True
+                hook_state["writer_lock_held"] = bool(
                     conn.connection.dbapi_connection.in_transaction
                 )
-                f0_ready_to_insert.set()
-                assert reset_finished.wait(timeout=10.0), "reset thread timed out"
 
         @event.listens_for(engine_f0, "after_cursor_execute")
         def _observe_after_workflow_run_insert(
@@ -1903,14 +1954,12 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
             _ctx: Any,
             _many: bool,
         ) -> None:
-            if hook_state["mode"] == "pre_insert" and statement.lstrip().upper().startswith(
-                "INSERT INTO WORKFLOW_RUN"
-            ):
+            if statement.lstrip().upper().startswith("INSERT INTO WORKFLOW_RUN"):
                 hook_state["workflow_run_insert_succeeded"] = True
 
         f0_result: dict[str, Any] = {}
 
-        def _run_f0_pre_insert() -> None:
+        def _run_f0() -> None:
             try:
                 with factory_f0() as session:
                     create_run_foundation(
@@ -1922,18 +1971,17 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
                         omissions=(),
                         client_request_id=f"req-race-{journal_mode.lower()}-001",
                         as_of_utc=BASE_NOW,
+                        auth_clock=lambda: F0_AUTH_CLOCK,
                     )
                     session.commit()
             except BaseException as exc:  # pragma: no cover - thread error capture
                 f0_result["error"] = exc
-                f0_ready_to_insert.set()
+                lock_seen.set()
 
-        f0_thread = threading.Thread(target=_run_f0_pre_insert, daemon=True)
+        # ---- (2a) reset commits in the historical pre-lock window ----
+        f0_thread = threading.Thread(target=_run_f0, daemon=True)
         f0_thread.start()
-        assert f0_ready_to_insert.wait(timeout=10.0), "F0 never reached INSERT"
-        assert hook_state["in_tx_before_insert"] is False
-
-        # Sibling locked reset commits right in F0's unfenced auth->INSERT gap!
+        assert lock_seen.wait(timeout=10.0), "F0 never reached the writer lock"
         with factory_reset() as reset_session:
             outcome = reset_demo_authenticated(
                 reset_session,
@@ -1944,19 +1992,106 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
                 request_id=REQUEST_ID,
             )
             assert outcome.cases_loaded == ("A_stable", "B_changed", "C_ambiguous_ocr")
-        reset_finished.set()
-
+        # The reset deleted the doctor session and reseeded the synthetic rows.
+        release_f0.set()
         f0_thread.join(timeout=10.0)
         assert not f0_thread.is_alive()
-        # Unresolved race evidence: workflow_run INSERT executed past deleted doctor session;
-        # only downstream FK on run_selected_document.document_id aborted with IntegrityError.
-        assert hook_state["workflow_run_insert_succeeded"] is True
-        assert isinstance(f0_result.get("error"), IntegrityError)
+
+        # PREVENTIVE FENCING: F0 refuses the stale authority with a neutral
+        # error and never executes ``INSERT INTO workflow_run`` at all.
+        assert isinstance(f0_result.get("error"), ApiError), f0_result
+        assert f0_result["error"].status_code == 403
+        assert f0_result["error"].code is ErrorCode.FORBIDDEN
+        assert hook_state["workflow_run_insert_attempted"] is False
+        assert hook_state["workflow_run_insert_succeeded"] is False
 
         with factory_reset() as observer:
             assert observer.get(UserSession, doc_session_id) is None
             assert observer.execute(select(WorkflowRun)).scalars().all() == []
+            for model in (RunSelectedDocument, RunSelectedObservation, RunSourceOmission):
+                assert observer.execute(select(model)).scalars().all() == []
             assert observer.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+
+        # ---- (2b) reset attempted while F0 holds the writer lock ----
+        hook_state["mode"] = "hold_lock"
+        hook_state["paused"] = False
+        f0_holds_lock = threading.Event()
+        release_locked_f0 = threading.Event()
+
+        @event.listens_for(engine_f0, "after_cursor_execute")
+        def _hold_after_lock(
+            conn: Any,
+            _cursor: Any,
+            statement: str,
+            _params: Any,
+            _ctx: Any,
+            _many: bool,
+        ) -> None:
+            # Pauses *after* ``BEGIN IMMEDIATE`` has actually run, i.e. while F0
+            # holds SQLite's writer lock and is still reading stored authority.
+            if hook_state["mode"] != "hold_lock" or hook_state["paused"]:
+                return
+            if statement.lstrip().upper().startswith("BEGIN IMMEDIATE"):
+                assert conn.connection.dbapi_connection.in_transaction is True
+                hook_state["paused"] = True
+                f0_holds_lock.set()
+                assert release_locked_f0.wait(timeout=10.0), "F0 release timed out"
+
+        fresh_admin_token, _, _ = _issue_user_session(factory_reset, "demo_admin")
+        _, doc_principal_2, _ = _issue_user_session(factory_f0, "demo_doctor")
+        with factory_f0() as session:
+            locked_doc_id = _insert_verified_f0_document(
+                session,
+                patient_id=PATIENT_B_ID,
+                external_ref="DEMO-B-001",
+                label=f"race-{journal_mode.lower()}-locked",
+            )
+            session.commit()
+
+        locked_result: dict[str, Any] = {}
+
+        def _run_f0_locked() -> None:
+            try:
+                with factory_f0() as session:
+                    create_run_foundation(
+                        session,
+                        principal=doc_principal_2,
+                        patient_id=PATIENT_B_ID,
+                        document_ids=(locked_doc_id,),
+                        observation_ids=obs_ids,
+                        omissions=(),
+                        client_request_id=f"req-race-{journal_mode.lower()}-locked",
+                        as_of_utc=BASE_NOW,
+                        auth_clock=lambda: F0_AUTH_CLOCK,
+                    )
+                    session.commit()
+            except BaseException as exc:  # pragma: no cover - thread error capture
+                locked_result["error"] = exc
+                f0_holds_lock.set()
+
+        locked_thread = threading.Thread(target=_run_f0_locked, daemon=True)
+        locked_thread.start()
+        assert f0_holds_lock.wait(timeout=10.0), "F0 never reached the writer lock"
+        with factory_reset() as reset_session, pytest.raises(ApiError) as busy_err:
+            reset_demo_authenticated(
+                reset_session,
+                raw_token=fresh_admin_token,
+                demo_mode=True,
+                seed_password=NEXT_SEED_PASSWORD,
+                clock=lambda: BASE_NOW,
+                request_id=REQUEST_ID,
+            )
+        # PREVENTIVE FENCING: a competing reset cannot bypass F0's writer lock.
+        assert busy_err.value.status_code == 503
+        assert busy_err.value.code is ErrorCode.DATABASE_BUSY
+        assert busy_err.value.headers == {"Retry-After": DATABASE_BUSY_RETRY_AFTER_SECONDS}
+        release_locked_f0.set()
+        locked_thread.join(timeout=10.0)
+        assert not locked_thread.is_alive()
+        assert "error" not in locked_result, locked_result
+        with factory_reset() as observer:
+            assert observer.get(UserSession, doc_principal_2.session_id) is not None
+            assert len(observer.execute(select(WorkflowRun)).scalars().all()) == 1
 
         # (3) Mid-INSERT pre-COMMIT window: B5-core returns 503 E_DATABASE_BUSY + Retry-After: 1.
         hook_state["mode"] = "off"
@@ -1981,6 +2116,7 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
                 omissions=(),
                 client_request_id=f"req-race-{journal_mode.lower()}-002",
                 as_of_utc=BASE_NOW,
+                auth_clock=lambda: F0_AUTH_CLOCK,
             )
             # F0 has flushed writes (holding SQLite writer lock) but not committed yet.
             with factory_reset() as reset_session:
@@ -2017,15 +2153,30 @@ def test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guara
         engine_reset.dispose()
 
 
-def test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run(
+def test_f0_pre_insert_session_revocation_refuses_ghost_run(
     tmp_path: Path,
 ) -> None:
-    """Confirm unfenced F0 commits a ``workflow_run`` if the doctor session is revoked mid-call.
+    """PREVENTIVE FENCING: a mid-call session revocation no longer creates a ghost run.
 
-    Demonstrates why F0 preventive ``BEGIN IMMEDIATE`` + live-session hardening
-    remains open (``B5_F0_FENCING=OPEN``): without a lock, deleting/revoking the
-    doctor's session after F0's ``SELECT``s does not trip any FK constraint, so
-    F0 commits a durable ``workflow_run`` that subsequently blocks demo reset.
+    Historical evidence retained verbatim in ``PHASE_5_REPORT.md``
+    (test identity previously ``test_f0_unfenced_pre_insert_session_revocation_
+    commits_ghost_run``): unfenced F0 used to commit a durable ``workflow_run``
+    when the doctor's session was revoked after F0's ``SELECT``s but before its
+    first ``INSERT`` — deleting/revoking a session trips no foreign key, so the
+    unauthorized run was persisted and then blocked every later demo reset.
+
+    The identical interleaving is preserved here — same migrated ``0008``
+    database, independent real connections, deterministic synchronization, real
+    session revocation — but the observation is now the guarded outcome:
+
+    * the revocation is issued while F0 is paused at the causal boundary in
+      front of F0's writer lock (the historical read/validate window);
+    * F0 must refuse with the neutral ``403 E_FORBIDDEN`` authority error;
+    * ``INSERT INTO workflow_run`` must never execute, so no ghost run, manifest
+      or ``workflow.run.started`` audit row is persisted;
+    * because no run exists, a subsequent demo reset must **not** be blocked by
+      ``409 E_DEMO_RESET_BLOCKED`` — it succeeds, which is direct evidence that
+      the ghost run is gone.
     """
     db_path = tmp_path / "f0_revoke_race.db"
     engine_f0, factory_f0 = _seed_file_db(db_path, timeout_seconds=1.0)
@@ -2050,12 +2201,16 @@ def test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run(
             )
             session.commit()
 
-        ready = threading.Event()
-        revoked = threading.Event()
-        paused = {"done": False}
+        at_writer_lock = threading.Event()
+        revocation_committed = threading.Event()
+        hook_state: dict[str, Any] = {
+            "paused": False,
+            "insert_attempted": False,
+            "insert_succeeded": False,
+        }
 
         @event.listens_for(engine_f0, "before_cursor_execute")
-        def _pause(
+        def _pause_before_writer_lock(
             _conn: Any,
             _cursor: Any,
             statement: str,
@@ -2063,12 +2218,27 @@ def test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run(
             _ctx: Any,
             _many: bool,
         ) -> None:
-            if not paused["done"] and statement.lstrip().upper().startswith(
-                "INSERT INTO WORKFLOW_RUN"
-            ):
-                paused["done"] = True
-                ready.set()
-                assert revoked.wait(timeout=10.0)
+            upper = statement.lstrip().upper()
+            if upper.startswith("BEGIN IMMEDIATE") and not hook_state["paused"]:
+                # Historical window: F0 has not yet serialized itself against
+                # sibling writers, so a revocation can still commit here.
+                hook_state["paused"] = True
+                at_writer_lock.set()
+                assert revocation_committed.wait(timeout=10.0), "revocation timed out"
+            elif upper.startswith("INSERT INTO WORKFLOW_RUN"):
+                hook_state["insert_attempted"] = True
+
+        @event.listens_for(engine_f0, "after_cursor_execute")
+        def _observe_insert(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _params: Any,
+            _ctx: Any,
+            _many: bool,
+        ) -> None:
+            if statement.lstrip().upper().startswith("INSERT INTO WORKFLOW_RUN"):
+                hook_state["insert_succeeded"] = True
 
         out: dict[str, Any] = {}
 
@@ -2084,18 +2254,19 @@ def test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run(
                         omissions=(),
                         client_request_id="req-f0-revoke-race-001",
                         as_of_utc=BASE_NOW,
+                        auth_clock=lambda: F0_AUTH_CLOCK,
                     )
                     session.commit()
                     out["run_id"] = receipt.run_id
             except BaseException as exc:  # pragma: no cover - thread error capture
                 out["error"] = exc
-                ready.set()
+                at_writer_lock.set()
 
         t = threading.Thread(target=_worker, daemon=True)
         t.start()
-        assert ready.wait(timeout=10.0)
+        assert at_writer_lock.wait(timeout=10.0), "F0 never reached the writer lock"
 
-        # Sibling connection revokes the doctor session before F0 inserts workflow_run.
+        # Sibling connection revokes the doctor session inside F0's entry window.
         raw = sqlite3.connect(db_path)
         try:
             raw.execute(
@@ -2105,29 +2276,50 @@ def test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run(
             raw.commit()
         finally:
             raw.close()
-        revoked.set()
+        revocation_committed.set()
 
         t.join(timeout=10.0)
-        assert "error" not in out, f"Unexpected error: {out.get('error')!r}"
+        assert not t.is_alive()
+
+        # PREVENTIVE FENCING: neutral authority refusal, and no write at all.
+        assert isinstance(out.get("error"), ApiError), out
+        assert out["error"].status_code == 403
+        assert out["error"].code is ErrorCode.FORBIDDEN
+        assert "run_id" not in out
+        assert hook_state["insert_attempted"] is False
+        assert hook_state["insert_succeeded"] is False
 
         with factory_admin() as observer:
-            assert observer.get(WorkflowRun, out["run_id"]) is not None
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
+            for model in (RunSelectedDocument, RunSelectedObservation, RunSourceOmission):
+                assert observer.execute(select(model)).scalars().all() == []
+            assert (
+                observer.execute(
+                    select(AuditEvent).where(AuditEvent.event_type == "workflow.run.started")
+                )
+                .scalars()
+                .all()
+                == []
+            )
+            assert observer.execute(text("PRAGMA foreign_key_check")).fetchall() == []
             sess = observer.get(UserSession, doc_session_id)
             assert sess is not None and sess.revoked_at is not None
 
-        # Post-commit B5-core guarantee: reset is now blocked with 409 E_DEMO_RESET_BLOCKED.
+        # Because no ghost run was persisted, the reset is *not* blocked by
+        # workflow history. (The revoked doctor session is replaced by the
+        # reseed, so the reset succeeds and leaves the database clean.)
         with factory_admin() as reset_session:
-            with pytest.raises(ApiError) as caught:
-                reset_demo_authenticated(
-                    reset_session,
-                    raw_token=admin_token,
-                    demo_mode=True,
-                    seed_password=NEXT_SEED_PASSWORD,
-                    clock=lambda: BASE_NOW,
-                    request_id=REQUEST_ID,
-                )
-            assert caught.value.status_code == 409
-            assert caught.value.code is ErrorCode.DEMO_RESET_BLOCKED
+            outcome = reset_demo_authenticated(
+                reset_session,
+                raw_token=admin_token,
+                demo_mode=True,
+                seed_password=NEXT_SEED_PASSWORD,
+                clock=lambda: BASE_NOW,
+                request_id=REQUEST_ID,
+            )
+            assert outcome.cases_loaded == ("A_stable", "B_changed", "C_ambiguous_ocr")
+        with factory_admin() as observer:
+            assert observer.execute(select(WorkflowRun)).scalars().all() == []
     finally:
         engine_f0.dispose()
         engine_admin.dispose()

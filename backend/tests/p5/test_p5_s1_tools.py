@@ -15,7 +15,7 @@ import dataclasses
 import inspect
 import socket
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -61,6 +61,23 @@ OBS_CURRENT = "a0000000-0000-4000-8000-000000000001"
 WARN_OBS = "f0000000-0000-5000-8000-0000000000a1"
 REJECTED_OBS = "f0000000-0000-5000-8000-0000000000a2"
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
+#: Live authentication clock injected into F0 (``F0-C``), distinct from the
+#: historical evaluation clock ``CLOCK``.
+AUTH_CLOCK = CLOCK + timedelta(minutes=10)
+
+
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a fixture read transaction before calling F0 (``F0-A``).
+
+    F0 acquires SQLite's writer lock itself, so it refuses a session that
+    already holds a transaction (including a read-autobegin transaction from a
+    fixture ``SELECT``). Pending fixture writes are asserted absent, never
+    flushed; only a read transaction is ended here.
+    """
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
+
 
 DEFERRED_TOOLS = (
     "validate_structured_fields",
@@ -275,19 +292,24 @@ def _make_run(
                 else f"a0000000-0000-4000-8000-{index:012d}",
                 patient_id=patient.id,
             )
+        patient_id = patient.id
+        document_ids = tuple(docs)
+        observation_ids = tuple(
+            OBS_CURRENT if index == 0 else f"a0000000-0000-4000-8000-{index:012d}"
+            for index in range(observations)
+        )
         with Session(engine) as session:
+            _clean_boundary(session)
             receipt = create_run_foundation(
                 session,
                 principal=doctor,
-                patient_id=patient.id,
-                document_ids=tuple(docs),
-                observation_ids=tuple(
-                    OBS_CURRENT if index == 0 else f"a0000000-0000-4000-8000-{index:012d}"
-                    for index in range(observations)
-                ),
+                patient_id=patient_id,
+                document_ids=document_ids,
+                observation_ids=observation_ids,
                 omissions=(),
                 client_request_id="p5-s1-integration",
                 as_of_utc=CLOCK,
+                auth_clock=lambda: AUTH_CLOCK,
             )
             session.commit()
         # The accepted F1 evaluator persists the gate the F2 bridge requires.
