@@ -254,6 +254,372 @@ ACADEMIC / SYNTHETIC DATA ONLY - NOT FOR CLINICAL USE.
 - **Evidence reuse:** owner explicitly authorizes reuse of the reviewed A0 Windows and non-editable wheel evidence for the unchanged exact implementation artifacts, application source and tests. Windows A0: 1522 passed, 4 skipped; skip identities not recorded. No fresh A1 Windows or non-editable wheel execution is claimed. Hosted CI uses editable installation. Prior exact-head push and PR runs 45920018408 and 45920025737 succeeded on the reviewed head; new documentation-head CI must be verified before merge.
 - **Boundary:** S2-A1 only; owner acceptance recorded, final integration pending owner-controlled merge after verification of this record and final exact-head CI. S2-B/C/D remain NOT_STARTED and unauthorized; P5 remains IN_REVIEW / NOT_ACCEPTED. No runtime activation, application source change, dependency change, migration, test or guard change, or agent-controlled merge. Issue #14 and all remaining proof obligations stay open. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
 
+## 20. P5-S2-B1-A-prime bounded implementation candidate (2026-12-05)
+
+### 20.1 Authority, identity and exact scope
+
+Owner [comment 7435151250](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7435151250), marker `OWNER-AUTHORIZE-P5-S2-B1-A-PRIME`, was verified live through GitHub: `Muhammed-Fathi`, author association OWNER, created/updated `2026-12-05T08:47:27Z`. Authorization was appended to `PHASE_PROGRESS.md` **before service implementation**. Entry main, local HEAD and clean worktree were verified at `91bbca728273b676f9669e3c39c597c44257849b`, tree `7f6fc8c5952e6030d0cfea3fbf246843b48c97ec`. Live reviewer PR #49 and its separate branch remain at `35548aab889de6b17c3b3528f3d960ac03cfaf9a`; proof-register §§22–24 were read. AGENTS, master plan, progress and this report were consulted; historical phase statements do not override the subsequent explicit bounded authorization.
+
+Arena branch mapping: requested `feat/p5-s2-b1-overflow` → required session branch **`arena/f6dfab48-ai-doctor-followup-agent`**, branched from the exact accepted main above. No reviewer branch reuse, branch switch, main modification or history rewrite. Candidate commit/tree and exact-head CI links are published in the separate draft PR and final handoff rather than attempting a self-referential commit hash in this file.
+
+Exact changed paths (only these four):
+
+1. `backend/app/services/p5_run_gate.py`
+2. `backend/tests/p5/test_p5_run_gate.py`
+3. `docs/phase-reports/PHASE_5_REPORT.md` — append-only
+4. `docs/roadmap/PHASE_PROGRESS.md` — append-only
+
+### 20.2 Implementation and preserved boundaries
+
+- Added frozen, slotted, distinct **`RunGateOverflowRefusal`**, not a receipt subclass. Only bounded metadata: persisted run identity, existing input fingerprint, truthful distinct blocking-fact count, unchanged gate version, fixed refusal reason `too_many_blocking_facts`, fixed maximum 40, and `persistable=False`. No source text, blocker list, patient/doctor payload, new evaluation ID, gate decision, replay flag, gate-evaluated claim or runtime token.
+- Fresh count >40 refuses **after** the complete original replay comparison (including semantic collision priority) and **after** `require_existing` rejection, **before** constructing any evaluation/blocker/audit row. The existing count computation and unavailable-reason precedence are unchanged. Selected-fact overflow is not equated with blocking-fact overflow.
+- Public F1 now returns receipt-or-refusal and explicitly **rolls back**, never commits, a refusal. Exception rollback behavior is unchanged. No IntegrityError catch was added.
+- Locked inspection remains annotated receipt-only with explicit defensive narrowing. `require_existing=True` cannot reach the fresh-refusal branch: a matching historical row returns its original receipt or raises conflict; absent matching evidence raises the existing typed 409 first. Inspection neither commits nor rolls back its caller's transaction. The outer F2 service still rolls back only its own fresh transaction in its existing `finally` block.
+- `GATE_VERSION=1.0.0`, snapshot construction/fingerprint, stable key, replay equality, sorted blocker semantics, historical omissions, database constraints and F2 service are unchanged. Legitimate historical unavailable receipts at counts 37 and 40 replay with full receipt equality except `replayed=True`. No legal persisted count=41 is asserted.
+
+### 20.3 Real call graph and regression evidence
+
+Source inspection (`rg`/`sed` over actual application entry points) confirms:
+
+- Public F1 `evaluate_run_verification_gate` → `_evaluate_locked` (fresh transaction ownership); no application runtime caller of public F1 currently exists. Test entry points are not runtime activation.
+- `build_run_evaluable_review_evidence` → `_projection` → `inspect_current_run_gate_locked` (initial and final recheck) → `_evaluate_locked(require_existing=True)`.
+- `build_p4_run_bound_review_input_preview` → public F2, plus `_policy_projection_locked` → locked gate, then public F2 recheck.
+- `persist_run_review_items` → `_persist_run_review_items_pinned` → public F2 and preview, plus its locked initial/final/replay gate rechecks. RB4 is the unchanged genuine run-backed acceptance suite over F0/F1/F2/RB1/RB3, not a new production service.
+
+Twenty new collected cases are confined to the authorized F1 test module. All use actual service entry points and the existing `engine` fixture migrated through revision `0008_p4_rb3_review_persistence`; no mocked count, limit, evaluator or service result. Synthetic valid two-document F0 manifests are created first, followed by disclosed source drift: 36/39/40 pending first-document facts, with shared-fact quality blockers, and a genuine second-document same-day conflict. This reaches actual distinct blocking counts 37/40/41 through the unchanged second conflict pass even when the first pass's selected-fact limit stops earlier. UUID generation order is not assumed: documents are sorted by their actual persisted IDs before selecting the drift target. These fixtures are scripted synthetic evidence, not ingestion/OCR or human verification.
+
+| Requirement | Executable evidence in `test_p5_run_gate.py` |
+|---|---|
+| Exactly 40; no clamping or blocker truncation | `test_b1_exact_40_persists_without_clamping_or_blocker_truncation` |
+| Fresh 41; repeated equality; frozen type and bounded metadata; F1 rollback, no commit or DML | `test_b1_fresh_41_refuses_repeatably_and_f1_rolls_back` (real SQL statement spy, transaction events, fresh-session table counts) |
+| Concurrent invocation; truthful count and no durable effects | `test_b1_concurrent_41_refusals_leave_no_persistence` (two sessions/threads, barrier, equal refusals) |
+| Legal historical 37/40 replay; shared-fact cardinality, ordering, unchanged reasons | `test_b1_legal_historical_unavailable_replay[37/40]`; also executed successfully against the unchanged accepted service before implementation |
+| Document-only blockers contribute zero facts | `test_b1_document_only_blocker_does_not_count_as_a_fact` |
+| Unchanged unavailable precedence; selected overflow without blocking overflow remains a receipt | Historical reasons `invalid_quality_flags` / `too_many_selected_facts`; `test_b1_selected_fact_overflow_without_blocking_overflow_keeps_receipt`; original missing-source/quality/scope tests unchanged |
+| Historical semantic collision before refusal or F2 rejection | `test_b1_semantic_collision_has_priority_over_fresh_refusal[False/True]`: extra blocker on legal 40 receipt, or schema-legal inconsistent count-40 row at overflow's exact stable key; public F1 and locked inspection both raise existing IDEMPOTENCY_CONFLICT |
+| `require_existing` never returns refusal, no caller-owned rollback | `test_b1_require_existing_rejects_without_refusal_or_caller_rollback[False/True]`: real caller DML sentinel, unchanged total_changes, transaction events, retained lock and explicit caller rollback |
+| F2/preview/RB3 no proceed or writes on missing, overflow or stale prior proceed | Nine `test_b1_downstream_cannot_proceed_or_write_without_receipt` cases across three actual entry points and three scenarios; exact existing 409 asserted |
+| Downstream RB3/RB4 compatibility | Entire unchanged P4 suite, including RB3, migration guards and RB4 genuine-run GOLD cases, executed with P5 (685 passed) |
+
+Refusal, rejection and collision tests compare **all 24 table row counts**, including `run_gate_evaluation`, `run_gate_blocker`, `audit_event` and downstream review persistence, before/after. This proves zero persistence deltas; the F1 SQL spy also verifies no INSERT/UPDATE/DELETE/REPLACE attempt. The locked inspection test verifies no extra DML through SQLite total_changes. No required regression needed another path. No test was skipped, deleted, disabled, weakened or excluded from the full run; all original test bodies remain unchanged.
+
+### 20.4 Executed commands and actual results
+
+**Environment:** Linux CPython **3.11.2**, not the supported 3.12 baseline. All local results below are **supplementary only**, not 3.12 acceptance evidence. `command -v` and `/usr/bin/python*` found no 3.12. Attempted `curl -L --fail --max-time 45 https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz -o /tmp/python312.tar.gz` failed with curl exit **35**, SSL connection to blocked `release-assets.githubusercontent.com`. No dependency declaration or lock was changed.
+
+| Exact command (repository root) | Actual exit / result |
+|---|---|
+| `python -m venv .venv` | 0 |
+| `.venv/bin/python -m pip install --require-hashes --no-deps -r requirements/requirements-dev.lock` | 0; 65 Linux-applicable pins installed; 2 platform-excluded markers ignored |
+| `.venv/bin/python -m pip check` | 0; no broken requirements |
+| `.venv/bin/python -m pytest -o addopts='' --collect-only -q` | 0 both before and after; 1526 → 1546, exact counts below |
+| `.venv/bin/python -m pytest backend/tests/p5/test_p5_run_gate.py -k 'b1_legal or b1_exact or b1_document' -rA` | **Before service edits:** 0, 4 passed / 36 deselected; both legal historical unavailable cases passed against accepted service |
+| `.venv/bin/python -m pytest backend/tests/p5/test_p5_run_gate.py -k b1_fresh_41 --tb=short` | **Before service edits:** 1, reproduced original CHECK failure `ck_run_gate_evaluation_block_count` on attempted count=41 INSERT |
+| `.venv/bin/python -m pytest backend/tests/p5/test_p5_run_gate.py -k b1 --tb=short` | After initial test-code corrections: 0, 16 passed / 24 deselected (before the final four cases were added) |
+| `.venv/bin/python -m pytest backend/tests/p5/test_p5_run_gate.py --tb=short` | Final source/test tree: 0, **44 passed / 0 failed / 0 skipped**, 13.61 s |
+| `.venv/bin/python -m pytest backend/tests/p4 backend/tests/p5 --tb=short` | 0, **685 passed / 0 failed / 0 skipped**, 79.76 s; all P4 tests unchanged |
+| `.venv/bin/python -m pytest backend/tests --tb=short` | **1**, **1545 passed / 1 failed / 0 skipped**, 215.93 s; exact D-09 failure below, NOT a green backend run |
+| `.venv/bin/python -m ruff check .` | 0, all checks passed |
+| `.venv/bin/python -m ruff format --check .` | 0, 151 files already formatted |
+| `.venv/bin/python -m alembic -c backend/migrations/alembic.ini -x database_url=sqlite:////tmp/b1-migration-smoke.db upgrade head` | 0 (initial and reupgrade) |
+| `.venv/bin/python -m alembic -c backend/migrations/alembic.ini -x database_url=sqlite:////tmp/b1-migration-smoke.db downgrade base` | 0 |
+| `.venv/bin/python scripts/python/check_alembic_smoke.py /tmp/b1-migration-smoke.db` | 0; head `0008_p4_rb3_review_persistence`, 24 tables including Alembic bookkeeping |
+| `.venv/bin/python scripts/python/check_openapi.py` | 0; 17 paths / 18 operations / 43 schemas |
+| `.venv/bin/python scripts/python/scan_repository.py` | 0; 306 tracked files, 7 secret patterns, 4 claim patterns |
+| `.venv/bin/python -m pytest backend/tests/test_safety_guards.py backend/tests/test_openapi.py backend/tests/p2/test_p2_scope_guards.py --tb=short` | 0; 117 passed |
+| `git diff --check` | 0 |
+
+Development failures are not acceptance evidence: the first baseline four-case run had 1 failed / 3 passed because the new test fixture overwrote the same shared-fact quality flags it intended to assert; moving the invalid flag to a different fact fixed the fixture before the recorded 4-pass baseline run. First implementation B1 run had 10 failed / 6 passed because new tests used nonexistent `ApiError.message`; corrected to the actual `detail` attribute without weakening assertions. Initial Ruff check found unsorted `__all__`; corrected with Ruff. Subsequent checks above passed except the explicitly retained D-09 failure.
+
+### 20.5 Measured collection, preserved nodes and unresolved D-09
+
+| Suite | Accepted / remeasured baseline | Candidate |
+|---|---:|---:|
+| Whole backend | 1526 | **1546** |
+| P2 | 284 | 284 |
+| P3 | 443 | 443 |
+| P4 | 379 | 379 |
+| P5 | 286 | **306** |
+| Other | 134 | 134 |
+
+Node-by-node comparison of the two real `--collect-only` outputs: **zero removed original node IDs**, 20 added, all in the authorized F1 module. SHA-256 of lexically sorted node IDs joined with newline and final newline: baseline `50f00edb9a2fa74606611af40b636c33161c6b0693f6c9976072f6522e8a00be`; candidate `7c8ea1ae852a82682d13e31ca3f7e1cb592544847a565be68424a2b15bbb2031`.
+
+Full-backend sole failure, exit 1:
+
+```text
+FAILED backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes
+AssertionError: handoff should quote the whole-backend collection 1546
+1 failed, 1545 passed in 215.93s
+```
+
+**D-09 decision required:** separately authorize append-only modification of **`docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md`** to record the actual measured literal pairing **`**1546 collected**, of which **443** are the P3 suite`**. This fifth path is NOT changed or implicitly authorized here. No collection guard was modified or suppressed. If supported-platform collection differs, remeasure and obtain authorization for that actual pairing instead. This draft is blocked, not accepted.
+
+### 20.6 Publication, limitations, safety and rollback
+
+- Publish on a separate **draft** PR targeting main; exact-head GitHub Actions Python 3.12 and Node 22 checks are tracked on that PR. CI had not yet run when this local evidence section was written; its later status must not be inferred from local tests. A supported Python 3.12 run, independent Central Engineering review and owner Windows verification remain required. No Windows PowerShell, live OCR/Tesseract, Ollama/LLM, GPU, browser or non-editable wheel verification was executed here. No A0/A1 campaign or design review was repeated. Frontend files are untouched; local frontend checks were not run.
+- This change does not close B2–B5, C, D, issue-cardinality bounds, reset/transaction-authority or durable-audit obligations. No new graph/runtime/LLM/API capability, migration, dependency, clinical threshold, task, notification, real-data processing or external communication. Synthetic source drift is deliberately allowed only in disposable fixtures to exercise refusal. No diagnosis, prescribing, clinical interpretation, real messaging, autonomous approval or claim of clinical validation is introduced.
+- Rollback: do not merge this draft. If an owner later integrates the candidate, revert its implementation commit through a separately reviewed PR; the old overflow CHECK failure would return. No migration or persistent-data rollback is needed. Disposable smoke/pytest databases are not tracked. Do not rewrite history, modify main directly or delete audit/receipt rows.
+- Owner/reviewer checklist: [ ] independently review source and real migrated regressions; [ ] explicitly decide D-09 **1546 / 443** and the fifth-path authorization; [ ] verify supported Python 3.12 exact-head CI; [ ] owner Windows verification; [ ] Central Engineering review before any subsequent implementation. Issue [#14](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/issues/14) remains OPEN. No merge, auto-merge, self-approval or phase acceptance.
+- **P5-S2-B1-A-prime = IMPLEMENTED_REVIEW_REQUIRED; `P5=IN_REVIEW_NOT_ACCEPTED`.** B2–B5/C/D remain unimplemented. P4 remains CONDITIONALLY_ACCEPTED_SYNTHETIC; GOLD-EX-11 FAIL / NOT PROVEN; RB3-75..77 deferred; DR-006 persistence prohibited; runtime demo policy unapproved/inactive. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## 21. P5-S2-B1-R1 owner-authorized D-09 correction and verification (2026-12-05)
+
+### 21.1 Entry, authority and independent finding
+
+Verified before edits: live main `91bbca728273b676f9669e3c39c597c44257849b`; assigned branch `arena/f6dfab48-ai-doctor-followup-agent`; local and remote PR #51 HEAD `94f27c729a61f8916c96dacd9f51aee566c4ed24`, tree `c6cc9d97c82d2dde9d92edc0e2f8cb269fce7d1f`; clean worktree; PR OPEN / DRAFT. Live [owner comment 7438848749](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/51#issuecomment-7438848749), marker `OWNER-AUTHORIZE-P5-S2-B1-D09-1546-443`, author `Muhammed-Fathi` (repository owner; OWNER association), created/updated `2026-12-05T13:34:17Z`, authorizes this correction and precisely the **1546 / 443** collection pairing. Authorization was appended to `PHASE_PROGRESS.md` **before** editing the Windows handoff.
+
+Central Engineering independently reviewed the actual published implementation and supplied its technically acceptable bounded disposition; no redesign or application-code change was requested or performed. Central Engineering also independently retrieved both original hosted Python 3.12 logs: [push backend job 145683628721](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47523127209/job/145683628721) and [PR backend job 145683844425](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47523196214/job/145683844425). Per that supplied verification, both logs identify the sole reported failing test `backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes`, assertion `AssertionError: handoff should quote the whole-backend collection 1546`. This is **Central Engineering's independent log finding**, not a claim that Arena retrieved those raw logs. Earlier Arena log-access limitations and the old red run conclusions remain historical facts.
+
+### 21.2 Exact continuation scope and preservation proof
+
+Only these three paths change relative to entry `94f27c7`, each **append-only**:
+
+- `docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md`: current measured pairing and suite breakdown, explicitly collection-only, preserving all earlier Windows and acceptance statements.
+- `docs/phase-reports/PHASE_5_REPORT.md`: this evidence and owner verification procedure.
+- `docs/roadmap/PHASE_PROGRESS.md`: authorization-first record and verification results.
+
+No executable file changed. `git diff --exit-code 94f27c729a61f8916c96dacd9f51aee566c4ed24 -- . ':(exclude)docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md' ':(exclude)docs/phase-reports/PHASE_5_REPORT.md' ':(exclude)docs/roadmap/PHASE_PROGRESS.md'` returned **0**, with empty output. Final publication checks also compare all Git entries (mode, object ID, path) outside this exact three-path allowlist and verify that every changed file begins with its complete entry-commit byte content. This proves complete executable-tree equality, not merely selected source-file similarity. Original guard, tests, CI configuration, dependency artifacts, migrations and safety boundaries are unchanged.
+
+Fresh collection compared against the preserved entry and accepted-baseline node lists: all **1546 entry node IDs identical**, all **1526 baseline node IDs preserved**, with the same 20 authorized P5 additions. Sorted newline-delimited node SHA-256 remains `7c8ea1ae852a82682d13e31ca3f7e1cb592544847a565be68424a2b15bbb2031`; baseline remains `50f00edb9a2fa74606611af40b636c33161c6b0693f6c9976072f6522e8a00be`.
+
+Current **collection**, unchanged from entry: **1546 collected**, of which **443** are the P3 suite; P2 284 / P4 379 / P5 306 / other 134. These counts are not passed-test counts. The separate executed pytest results below must not be substituted for Windows evidence.
+
+### 21.3 Executed locally on the surviving environment
+
+Linux **CPython 3.11.2**, unsupported/supplementary only; same surviving hash-locked `.venv`, **no dependency install, upgrade or artifact change** in this continuation. Supported Python 3.12 hosted CI is a separate gate.
+
+| Exact command | Actual exit / observed result |
+|---|---|
+| `.venv/bin/python -V` | 0; Python 3.11.2 |
+| `.venv/bin/python -m pip check` | 0; no broken requirements |
+| `.venv/bin/python -m pytest backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes --tb=short` | **0; 1 passed**, 3.12 s |
+| `.venv/bin/python -m pytest -o addopts='' --collect-only -q` | **0; 1546 collected**, 0.45 s; exact node sets/counts unchanged as above |
+| `.venv/bin/python -m pytest backend/tests --tb=short` | **0; 1546 passed / 0 failed / 0 skipped**, 215.89 s |
+| `.venv/bin/python -m ruff check .` | 0; all checks passed |
+| `.venv/bin/python -m ruff format --check .` | 0; 151 files already formatted |
+| `.venv/bin/python scripts/python/scan_repository.py` | 0; 306 tracked files, 7 secret patterns, 4 claim patterns |
+| `git diff --check` | 0 |
+
+D-09's authorized note corrects the local guard failure; no guard was modified or bypassed. No Windows, PowerShell, live OCR, browser, model, GPU or runtime activation was executed here. No fresh local migration/OpenAPI campaign was needed for a documentation-only tree; their final exact-head CI steps must be verified, not inferred from earlier results. The full local regression includes the existing migration/OpenAPI tests but remains supplementary on 3.11.
+
+### 21.4 Owner Windows verification — procedure, NOT executed here
+
+Run in a **new Windows PowerShell 5.1 session**, with Git, Python Launcher `py -3.12` and Node 22 (at least 22.12). Use a fresh isolated clone of the existing PR branch; do not operate in main, copy an existing `.env`, reuse its venv/database, or start the app/model. The approved final SHA is supplied in the final R1 PR #51 evidence comment (a commit cannot name its own hash here). Stop if the cloned branch has moved from that approved SHA; do not silently test a different tip. None of the steps below grants merge or Phase 5 acceptance.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$ApprovedSha = Read-Host 'Paste the exact final R1 HEAD from the PR #51 handoff'
+if ($ApprovedSha -notmatch '^[0-9a-f]{40}$') { throw 'A full reviewed SHA is required' }
+$Accept = Join-Path $env:TEMP ('P5-B1-R1-' + [guid]::NewGuid().ToString('N'))
+git clone --single-branch --branch arena/f6dfab48-ai-doctor-followup-agent https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent.git $Accept
+if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+Set-Location -LiteralPath $Accept
+$ActualSha = (git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $ActualSha -ne $ApprovedSha) { throw 'Candidate identity differs; stop' }
+git rev-parse HEAD 'HEAD^{tree}'
+git status --porcelain
+if (git status --porcelain) { throw 'Fresh acceptance tree must be clean' }
+$env:APP_VENV_DIR = Join-Path $Accept '.venv'
+# Do not inherit a main-checkout database/migration/upload override.
+foreach ($Name in @('DATABASE_URL', 'ALEMBIC_DATABASE_URL', 'UPLOAD_DIR', 'PYTHONPATH', 'APP_GIT_SHA')) {
+    Remove-Item -LiteralPath ('Env:' + $Name) -ErrorAction SilentlyContinue
+}
+$Evidence = Join-Path $env:TEMP ('P5-B1-R1-evidence-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $Evidence | Out-Null
+Start-Transcript -Path (Join-Path $Evidence 'windows-verification.txt')
+py -3.12 --version
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 required' }
+node --version
+if ($LASTEXITCODE -ne 0) { throw 'Node required' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\setup.ps1 -SkipDatabase
+if ($LASTEXITCODE -ne 0) { throw 'setup.ps1 failed' }
+$Py = Join-Path $env:APP_VENV_DIR 'Scripts\python.exe'
+& $Py -V
+& $Py -m pip check
+if ($LASTEXITCODE -ne 0) { throw 'Dependency check failed' }
+& $Py -m pytest -o addopts='' --collect-only -q
+if ($LASTEXITCODE -ne 0) { throw 'Collection failed' }
+& $Py -m pytest backend/tests/p3 -o addopts='' --collect-only -q
+if ($LASTEXITCODE -ne 0) { throw 'P3 collection failed' }
+& $Py -m pytest backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'D-09 guard failed' }
+& $Py -m pytest backend/tests/p5/test_p5_run_gate.py -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'F1 regression failed' }
+# Explicit summary and all skipped identities/reasons, in addition to test_all.
+& $Py -m pytest backend/tests -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'Full backend regression failed' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\test_all.ps1
+$QualityExit = $LASTEXITCODE
+Write-Host ('test_all.ps1 exit=' + $QualityExit)
+git rev-parse HEAD 'HEAD^{tree}'
+git status --porcelain
+Stop-Transcript
+if ($QualityExit -ne 0) { throw 'Quality gate failed; preserve evidence and stop' }
+```
+
+`setup.ps1 -SkipDatabase` installs exact locked dependencies and frontend packages in the disposable clone without migrating an application DB. Existing `test_all.ps1` runs wrapper/shutdown self-tests, Ruff, backend pytest, temporary Alembic upgrade/downgrade/reupgrade, OpenAPI, frontend typecheck/lint/tests/build and scanner. Do not supply `-BackendOnly`. Optional Playwright is intentionally not requested; report it **SKIPPED, not PASS**. No server, seed, reset or model is required. Retain the transcript even on failure (call `Stop-Transcript` manually if an earlier step throws). Confirm actual 1546 whole-backend and 443 P3 collection; record actual passed/failed/skipped totals and every skipped node/reason. Do not assume the local Linux 1546-pass outcome applies to Windows. Include Python/Node versions, final HEAD/tree, script/native exit statuses, quality summary and final clean tracked worktree in the owner evidence. Preserve original main and its data untouched; do not upload `.env`, credentials, databases or any real data.
+
+### 21.5 Publication, remaining gates and rollback
+
+Publish one documentation-only continuation commit on the existing PR #51 branch; no duplicate PR. Final commit/tree and push/PR CI run/job IDs are recorded in the final R1 PR comment and handoff. This section is written before that publication, so **does not claim future CI results**. Both new exact-head jobs must be checked for backend tests, migration smoke, OpenAPI and scanner (not merely overall lint or frontend). If raw logs remain inaccessible, report job IDs and exact candidate identity for Central Engineering; do not invent per-test totals from metadata. Owner Windows verification and independent final Central Engineering disposition remain required, even if hosted CI is green.
+
+D-09 pairing authorization is now explicit and its correction is implemented; earlier statements that this authorization was pending describe the pre-R1 checkpoint. This is not B1 acceptance, Windows acceptance, Phase 5 acceptance or authorization for B2–B5/C/D. No source/test/dependency/migration/guard/CI edits, redesign, further B implementation, merge, self-approval or runtime activation. All historical safety restrictions remain. Issue #14 stays OPEN. Rollback of this R1 commit would remove only the appended documentation and restore the D-09 guard failure; no migration or data rollback is needed. Use a reviewed revert, not a history rewrite or direct main change. **Stop for Central Engineering. `P5=IN_REVIEW_NOT_ACCEPTED`. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## 22. Bounded B1 owner acceptance and Windows evidence record (2026-12-05)
+
+### 22.1 Verified explicit owner decision
+
+Live [owner comment 7440535827](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/51#issuecomment-7440535827), marker **`OWNER-ACCEPT-P5-S2-B1-R1`**, author **`Muhammed-Fathi`** (repository owner; author association **OWNER**), created/updated **`2026-12-05T15:33:51Z`**, explicitly accepts the bounded B1-A-prime implementation and D-09 correction at:
+
+- Reviewed/Windows-tested HEAD: **`a0e25f9c1ed830eaedd10fd4ffca78843129a05a`**.
+- Reviewed/Windows-tested tree: **`f86872771beefc3b3bb7ab9ad119a5be33f552f4`**.
+
+The owner authorizes only append-only records in `docs/phase-reports/PHASE_5_REPORT.md` and `docs/roadmap/PHASE_PROGRESS.md`, with executable equality and final exact-head CI required before **owner-controlled integration**. This section records that explicit decision; it is not agent self-approval or a Phase 5 PASS. Prior pending-owner/pending-Windows statements are preserved as historical checkpoints, superseded only for this bounded increment by this later decision.
+
+Live PR #51 and remote branch matched the required candidate; live main remained `91bbca728273b676f9669e3c39c597c44257849b`. The restored local checkout initially exposed a base-commit branch pointer with all previously published changes materialized as working changes. Before any edits, `git diff --exit-code a0e25f9c1ed830eaedd10fd4ffca78843129a05a --` was empty; after staging these identical published blobs, `git write-tree` equalled the required tree. `git merge --ff-only origin/arena/f6dfab48-ai-doctor-followup-agent` restored the same assigned branch pointer to the required reviewed HEAD, leaving every working-file byte unchanged and establishing a clean worktree. No branch switch, implementation change, new reconstruction commit or history rewrite was performed. Required HEAD/tree were then reverified before this documentation continuation.
+
+### 22.2 Owner-executed Windows results — independently reviewed, not Arena execution
+
+Central Engineering reviewed the uploaded owner Windows output and published candidate. The following are **owner-executed evidence**, confirmed in the written owner acceptance and supplied Central Engineering review; **Arena did not execute these Windows commands or retrieve an independent Windows transcript in this continuation**. Runtime **824.11 s** is from the Central Engineering-supplied evidence summary; the owner comment separately confirms the test counts and quality-gate result.
+
+| Evidence | Actual owner Windows result |
+|---|---|
+| Python | **3.12.9** |
+| Node | **v24.15.0**, not local Node 22 |
+| Whole-backend collection | **1546 collected**, not 1546 passed |
+| P3 collection | **443 collected** |
+| D-09 guard | **1 passed** |
+| F1 regression module | **44 passed** |
+| Full backend | **1542 passed / 0 failed / 4 skipped**, **824.11 s** |
+| Skipped cases | POSIX fake-OCR-engine cases at `backend/tests/p3/test_p3_ocr_integration.py` lines **382, 425, 458, 932** on the reviewed executable tree |
+| Full quality gate | **12 PASS / 0 FAIL**, optional Playwright **SKIPPED** |
+| `test_all.ps1` | **Exit 0** |
+| Final owner verification identity | HEAD/tree matched the reviewed `a0e25f9` / `f8687277` candidate above |
+
+No skipped case or optional Playwright gate is counted as a pass. This record does not change real `GOLD-EX-11=FAIL / NOT PROVEN` or claim new live OCR correctness. The skipped POSIX fake-engine cases are platform-specific test skips, not evidence of a successful Windows fake-engine or real OCR run.
+
+**Explicit bounded platform decision:** the owner accepts the actual Windows **Node 24** outcome together with the successful exact-head hosted **Node 22** frontend evidence for **this bounded B1 increment only**. Prior exact-candidate hosted evidence is [push CI 47526478995](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47526478995) and [PR CI 47526482588](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47526482588), both previously verified SUCCESS on `a0e25f9`. This does **not** claim local Windows Node 22 execution, Playwright execution, general Node 24 platform compatibility or a waiver for later increments.
+
+### 22.3 Preservation, final CI and integration boundary
+
+Only this report and `docs/roadmap/PHASE_PROGRESS.md` receive append-only changes relative to `a0e25f9`; the D-09 handoff, every prior document byte and every executable file remain unchanged. Publication verification compares full Git tree entries (mode, blob ID and path) for all **304** other tracked paths and verifies each changed blob begins with its complete reviewed-candidate content. This is complete executable-tree equality, not a selected-file review. Source, test node IDs, constraints, migrations, dependency artifacts, scripts, frontend and CI configuration remain intact. No redesign, further B1 implementation, test campaign, dependency installation or runtime activation is needed for this evidence-only continuation.
+
+This section is prepared before its final documentation commit, so makes **no claim of future exact-head CI success**. The final PR #51 acceptance-record comment will provide final HEAD/tree, executable-preservation proof and new push/PR run/job IDs and conclusions. Verify both exact-head hosted jobs, including backend tests, migration smoke, OpenAPI and scanner; do not infer their outcomes from the older runs or from the owner's Windows result. If raw logs remain inaccessible to Arena, state that limitation and provide precise job IDs for Central Engineering. No fresh local Windows, Node 22, Playwright, model, GPU or OCR execution is claimed here.
+
+**`P5_S2_B1=OWNER_ACCEPTED_PENDING_INTEGRATION`; `P5=IN_REVIEW_NOT_ACCEPTED`.** After final executable equality and exact-head CI verification, stop ready for the **owner-controlled merge**; do not merge, enable auto-merge, self-approve or declare the entire phase accepted. B2–B5/C/D obligations remain separately controlled and unimplemented; issue #14 stays OPEN. All prior safety restrictions remain, including DR-006 persistence prohibited, RB3-75..77 deferred and runtime demo policy unapproved/inactive. Rollback of this documentation-only continuation is a reviewed revert of its appended records; no data or migration rollback. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## 20. P5-S2-B2 capacity-only correction (2026-12-05)
+
+- **Authorization and entry:** [OWNER-AUTHORIZE-P5-S2-B2-CAPACITY](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7439348167), posted by `Muhammed-Fathi` at 2026-12-05T14:10:16Z, was verified before editing. Assigned branch `arena/53b379d5-ai-doctor-followup-agent` was clean at exact base `91bbca728273b676f9669e3c39c597c44257849b`, tree `7f6fc8c5952e6030d0cfea3fbf246843b48c97ec`; authorization was first recorded in `PHASE_PROGRESS.md`. B1 candidate `a0e25f9c1ed830eaedd10fd4ffca78843129a05a` was fetched for source inspection only, not merged or integrated.
+- **Exact scope:** `backend/app/agents/state.py`, `backend/tests/p5/test_p5_state.py`, `docs/contracts/STATE_AND_GRAPH_CONTRACT.md`, `docs/phase-reports/PHASE_5_REPORT.md`, `docs/roadmap/PHASE_PROGRESS.md`. State now exports `MAX_GATE_ISSUES=220` and applies it only to `GateEvaluationRef.issues`. F1 fact count and other state bounds, reason-code shape, message order and multiplicity are unchanged. The capacity is conservative, not an exact reachable maximum. The owner explicitly retained `state_schema_version=1.0.0` for this pre-runtime correction; older readers may reject expanded lists and no checkpoint or runtime compatibility is claimed.
+- **Witness:** `test_b2_migrated_f0_f1_119_issue_witness` uses the baseline F0/F1 against migrated disposable SQLite with scripted synthetic source drift, not real ingestion, OCR, or human verification. The genuine F1 receipt contains 119 ordered issues and 40 distinct blocking fact IDs; all issue fields/messages round-trip through S0, with 119 persisted blocker rows and exact replay. A second migrated witness preserves two message-distinct VI-006 issues with the same four-field persisted key and duplicate blocker rows. Boundary tests cover 40/41 and 220/221 issues, shared fact IDs, document-only halt, reason shape, unchanged bounds and existing valid shapes. No original test node was modified or removed.
+- **Environment:** Linux CPython 3.11.2 is supplementary only; supported Python 3.12 was not available locally. Existing `requirements/requirements-dev.lock` was installed outside the repository with `/usr/bin/python -m pip install --no-deps --require-hashes --only-binary=:all: --index-url https://pypi.org/simple --target /tmp/p5-b2-a-deps -r requirements/requirements-dev.lock` (exit 0), with no dependency re-resolution or new pins. An external 3.11 venv received those packages for tests whose subprocesses deliberately reset `PYTHONPATH`.
+- **Measured collection, not approval:** baseline collection via `/usr/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-a-baseline-cache --collect-only -q backend/tests` in a disposable exact-baseline export exited 0: whole 1526, P2 284, P3 443, P4 379, P5 286, other 134. Current collection via `PYTHONPATH=/tmp/p5-b2-a-deps:backend /usr/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-a-cache --collect-only -q backend/tests` exited 0: whole 1532, P2 284, P3 443, P4 379, P5 292, other 134. Set comparison: all 1526 baseline node IDs retained; 6 added, zero removed. Current whole/P3 pairing is 1532/443; a separate owner decision is required for the D-09 handoff, which was not edited.
+- **Actual focused verification:** `PYTHONPATH=/tmp/p5-b2-a-deps:backend /usr/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-a-cache -q backend/tests/p5/test_p5_state.py backend/tests/p5/test_p5_s1_tools.py backend/tests/p5/test_p5_run_foundation.py backend/tests/p5/test_p5_run_gate.py backend/tests/p5/test_p5_evidence_bridge.py` exited 0, `292 passed in 44.22s`. `/tmp/p5-b2-a-venv/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-a-venv-cache -q backend/tests/p5/test_p5_state.py -k 'test_b2_'` exited 0, `6 passed, 173 deselected in 1.26s`.
+- **Actual full regression—NOT GREEN:** `/tmp/p5-b2-a-venv/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-a-venv-cache -q backend/tests` exited 1: `1 failed, 1531 passed in 264.10s`. The sole failure is `backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes`, which requires the unchanged handoff to contain `**1532 collected**` and the correctly paired P3 count. This is the expected unresolved D-09 authorization boundary, not waived or suppressed. An earlier system-Python/PYTHONPATH full run exited 1 with 2 failures and 1530 passes: the same D-09 failure plus `test_cleanup_releases_every_pool_not_just_the_file`, whose isolated subprocess could not import `sqlalchemy`; the latter passed when rerun using the external venv. Neither run is Python 3.12 evidence.
+- **Other actual checks:** `/tmp/p5-b2-a-venv/bin/python -m ruff check .` exited 0 (`All checks passed!`); `/tmp/p5-b2-a-venv/bin/python -m ruff format --check .` exited 0 (`151 files already formatted`). `PYTHONPATH=/tmp/p5-b2-a-deps:backend /usr/bin/python scripts/python/check_openapi.py` exited 0 (17 paths, 18 operations, 43 schemas); `/usr/bin/python scripts/python/scan_repository.py` exited 0 (306 tracked files, 7 secret and 4 claim patterns). Alembic upgrade head, downgrade base, upgrade head and `check_alembic_smoke.py /tmp/p5-b2-a-migration-smoke.db` all exited 0 against a disposable `/tmp` database, with revision `0008_p4_rb3_review_persistence` and 24 tables. No persistent database was migrated.
+- **Outstanding:** exact-head hosted Python 3.12 CI and independent review are required; the D-09 failure remains until separate owner authorization of a handoff correction. Typed producer projection refusal, omission/P3 representability and checkpoint compatibility remain separately gated. B1 acceptance remains pending; this correction does not claim B1 integration or closure. No guard, dependency, migration, runtime graph, clinical rules, LLM, task, notification or external communication changed. P5 remains IN_REVIEW / NOT ACCEPTED; issue #14 remains open; GOLD-EX-11 remains FAIL / NOT PROVEN; RB3-75..77 remain deferred; DR-006 persistence prohibited; runtime demo policy unapproved/inactive. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-S2-B2 integration with owner-merged B1 (2026-12-05)
+
+- **Authority and entry:** [OWNER-AUTHORIZE-P5-S2-B2-INTEGRATION](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/52#issuecomment-7440547386), posted by `Muhammed-Fathi` at 2026-12-05T15:34:37Z, authorizes an integration-only normal merge into the existing feature branch. PR #51 was independently verified MERGED, accepted B1 HEAD `5744a6c39059d10fc1e27baacc01fd6964c6fc70` is an ancestor of live owner-merged main `0c9bb18f87e320f27b4ab9e4a39ac869a8dab2d5` (tree `8afef08b804a69fb04921a0febdeabf44edb5250`). PR #52 entry HEAD is `b12a15cb340f840a0eca58790016be5fc4ef7c95`, tree `265df341cac9e3a0726a8026eb9cc53c94c432cd`. The sandbox restored the B2 working contents over an older local HEAD; full byte-equivalence was verified before advancing the local branch/index to the already-published entry HEAD without changing file contents. The shallow checkout was unshallowed to verify ancestry. The required clean entry was established before merging. Complete details are recorded in `PHASE_PROGRESS.md`.
+- **Conflict reconciliation:** the only conflicts were this report and `docs/roadmap/PHASE_PROGRESS.md`. Each resolved file contains accepted main's complete bytes followed by the B2 entry's exact added suffix; neither historical increment was edited or lost. Independently authored section numbers can coincide and are identified by their titles. Accepted main's B1 service, B1 tests and D-09 handoff are byte-identical to that main; B2 state, tests and contract are byte-identical to the entry HEAD. No handoff or guard was changed for this integrated collection.
+- **Collection and retained identity:** on Linux CPython 3.11.2, exact baseline, owner-merged main (B1), B2 entry, and integrated tree were each collected independently using `/tmp/p5-b2-i-venv/bin/python -m pytest -o addopts='' -o cache_dir=<external-cache> --collect-only -q backend/tests` in their respective checkouts. Results: baseline 1526; B1 1546; B2 1532; integrated **1552**. Integrated breakdown: P2 **284**, P3 **443**, P4 **379**, P5 **312**, other **134**. Set comparison found zero missing node IDs from any of the three inputs; integrated set exactly equals the B1/B2 union. This is measurement only, not authorization for the new D-09 pairing.
+- **Focused evidence:** `/tmp/p5-b2-i-venv/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-i-cache-current -q backend/tests/p5/test_p5_state.py backend/tests/p5/test_p5_s1_tools.py backend/tests/p5/test_p5_run_foundation.py backend/tests/p5/test_p5_run_gate.py backend/tests/p5/test_p5_evidence_bridge.py` exited 0: **312 passed in 48.60s**. This includes the accepted B1 overflow refusal and historical 37/40 replay tests, and B2's migrated scripted-synthetic-drift 119-issue/40-fact witness and message multiplicity checks. `MAX_GATE_ISSUES=220` and `MAX_BLOCKING_FACTS=40` remain unchanged; no real OCR or human verification is claimed.
+- **Full regression is not green:** `/tmp/p5-b2-i-venv/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-i-cache-current -q backend/tests` exited 1: **1551 passed, 1 failed in 252.28s**. The sole failure, `backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes`, requires the handoff to quote `**1552 collected**` and pair it with P3 443. The accepted B1 handoff remains unchanged. D-09 correction requires separate explicit owner authorization of the measured integrated pairing; no guard was weakened or bypassed.
+- **Other checks on supplementary 3.11.2:** `/tmp/p5-b2-i-venv/bin/python -m ruff check .` and `... -m ruff format --check .` exited 0 (151 files already formatted); `git diff --cached --check` exited 0. `PYTHONPATH=backend /tmp/p5-b2-i-venv/bin/python scripts/python/check_openapi.py` exited 0 (17 paths / 18 operations / 43 schemas); `/tmp/p5-b2-i-venv/bin/python scripts/python/scan_repository.py` exited 0 (306 tracked files; 7 secret and 4 claim patterns). Alembic upgrade, downgrade, re-upgrade and `check_alembic_smoke.py /tmp/p5-b2-i-migration-smoke.db` exited 0 against an external disposable SQLite database; 24 tables at `0008_p4_rb3_review_persistence`. Existing hash-locked packages were installed outside the repository with `/usr/bin/python -m pip install --no-deps --require-hashes --only-binary=:all: --index-url https://pypi.org/simple --target /tmp/p5-b2-i-venv/lib/python3.11/site-packages -r requirements/requirements-dev.lock` (exit 0); no tracked dependency or migration changed.
+- **Limitations and status:** Python 3.12 exact-head hosted CI and independent review remain required; no owner Windows, OCR, model or browser test was executed here. Producer projection refusal, omission/P3 representability and checkpoint compatibility remain separately gated. No new functionality, dependency, migration, guard, runtime graph, LLM, task, notification or external communication was added. GOLD-EX-11 remains FAIL / NOT PROVEN; RB3-75..77 deferred; DR-006 persistence prohibited; runtime demo policy unapproved/inactive. `P5_S2_B1=ACCEPTED_MERGED`; `P5_S2_B2=INTEGRATION_REVIEW_REQUIRED`; `P5=IN_REVIEW_NOT_ACCEPTED`; issue #14 remains open. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-S2-B2 integrated D-09 correction and verification (2026-12-05)
+
+- **Entry and authorization:** clean local and remote `arena/53b379d5-ai-doctor-followup-agent`, open draft PR #52, entry HEAD `d23b975996a99c64f648dab67949f6e8be328dc6`, tree `5f65436c825d9eae1457012d773b81db5664d2dd`; live main `0c9bb18f87e320f27b4ab9e4a39ac869a8dab2d5` is the entry's second parent and ancestor. Live [OWNER-AUTHORIZE-P5-S2-B2-D09-1552-443](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/52#issuecomment-7441359593), owner `Muhammed-Fathi`, 2026-12-05T16:30:12Z, authorizes the three-path append-only documentation correction. It was recorded in `PHASE_PROGRESS.md` before the handoff was modified. No test, guard, source, dependency, migration or CI change is authorized.
+- **Re-collection:** Linux CPython 3.11.2, existing hash-locked external venv `/tmp/p5-b2-i-venv`. `python -m pytest -o addopts='' -o cache_dir=<external-cache> --collect-only -q backend/tests` was executed separately in baseline, accepted main B1, B2 entry, integrated entry, and corrected working tree. Counts 1526 / 1546 / 1532 / 1552 / 1552 respectively. Final breakdown P2 284, P3 443, P4 379, P5 312, other 134. Parsed complete node-ID sets: zero baseline/B1/B2 IDs missing; integrated entry equals corrected tree, and both equal the union of B1 and B2 IDs. Collection is not a Windows or passed-test result.
+- **Executed after handoff append (all exit 0):** `/tmp/p5-b2-i-venv/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-d09-cache-current -q backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes` — 1 passed in 11.07s. Focused command `... -m pytest -o addopts='' -o cache_dir=/tmp/p5-d09-cache-focused -q backend/tests/p5/test_p5_state.py backend/tests/p5/test_p5_s1_tools.py backend/tests/p5/test_p5_run_foundation.py backend/tests/p5/test_p5_run_gate.py backend/tests/p5/test_p5_evidence_bridge.py` — 312 passed in 57.49s. Full command `... -m pytest -o addopts='' -o cache_dir=/tmp/p5-d09-cache-full -q backend/tests` — 1552 passed in 278.76s. The ellipses here stand for the same `/tmp/p5-b2-i-venv/bin/python` executable; results are supplementary 3.11, not Python 3.12 or Windows.
+- **Additional local gates (all exit 0):** `/tmp/p5-b2-i-venv/bin/python -m ruff check .` (all checks passed), `... -m ruff format --check .` (151 files already formatted), `git diff --check`; `PYTHONPATH=backend /tmp/p5-b2-i-venv/bin/python scripts/python/check_openapi.py` (17 paths / 18 operations / 43 schemas); `/tmp/p5-b2-i-venv/bin/python scripts/python/scan_repository.py` (306 tracked files). With `URL=sqlite:////tmp/p5-d09-migration-smoke.db`, `... -m alembic -c backend/migrations/alembic.ini -x "database_url=$URL" upgrade head`, `... downgrade base`, `... upgrade head`, and `... scripts/python/check_alembic_smoke.py /tmp/p5-d09-migration-smoke.db` all exited 0; 24 tables at revision `0008_p4_rb3_review_persistence`. The database was external and disposable; no persistent application database was migrated.
+- **Prior hosted failures:** Central Engineering independently reports that [push job 145740690598](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47541544426/job/145740690598) and [PR job 145740722765](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47541554291/job/145740722765) each reported only the D-09 guard failure requiring 1552. This agent did not retrieve their raw logs; this finding is attributed to Central Engineering. Previous integration evidence remains historical and is not overwritten. New exact-final-head CI remains to be observed after publishing; no future result is asserted here.
+
+### Owner Windows verification procedure — not executed here
+
+Use a fresh Windows PowerShell 5.1 session, Git, `py -3.12`, and Node 22 (at least 22.12). Paste the final candidate HEAD and tree from the PR #52 evidence comment. A commit cannot self-record its own SHA. Stop if the branch moved or the clone does not match both identities. No app server, model, real OCR, real data, runtime activation, or main checkout is needed.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$ApprovedSha = Read-Host 'Paste final PR #52 HEAD (40 hex)'
+$ApprovedTree = Read-Host 'Paste final PR #52 tree (40 hex)'
+if ($ApprovedSha -notmatch '^[0-9a-f]{40}$' -or $ApprovedTree -notmatch '^[0-9a-f]{40}$') { throw 'Full identities required' }
+$Accept = Join-Path $env:TEMP ('P5-B2-D09-' + [guid]::NewGuid().ToString('N'))
+git clone --single-branch --branch arena/53b379d5-ai-doctor-followup-agent https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent.git $Accept
+if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+Set-Location -LiteralPath $Accept
+$ActualSha = (git rev-parse HEAD).Trim()
+$ActualTree = (git rev-parse 'HEAD^{tree}').Trim()
+if ($ActualSha -ne $ApprovedSha -or $ActualTree -ne $ApprovedTree) { throw 'Candidate identity mismatch; stop' }
+if (git status --porcelain) { throw 'Fresh clone must be clean' }
+$env:APP_VENV_DIR = Join-Path $Accept '.venv'
+foreach ($Name in @('DATABASE_URL','ALEMBIC_DATABASE_URL','UPLOAD_DIR','PYTHONPATH','APP_GIT_SHA')) { Remove-Item -LiteralPath ('Env:' + $Name) -ErrorAction SilentlyContinue }
+$Evidence = Join-Path $env:TEMP ('P5-B2-D09-evidence-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $Evidence | Out-Null
+Start-Transcript -Path (Join-Path $Evidence 'windows-verification.txt')
+py -3.12 --version; if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 required' }
+node --version; if ($LASTEXITCODE -ne 0) { throw 'Node required' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\setup.ps1 -SkipDatabase
+if ($LASTEXITCODE -ne 0) { throw 'Setup failed' }
+$Py = Join-Path $env:APP_VENV_DIR 'Scripts\python.exe'
+& $Py -m pip check; if ($LASTEXITCODE -ne 0) { throw 'Dependency check failed' }
+& $Py -m pytest backend/tests -o addopts='' --collect-only -q; if ($LASTEXITCODE -ne 0) { throw 'Backend collection failed' }
+& $Py -m pytest backend/tests/p3 -o addopts='' --collect-only -q; if ($LASTEXITCODE -ne 0) { throw 'P3 collection failed' }
+& $Py -m pytest backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'D-09 guard failed' }
+& $Py -m pytest backend/tests/p5/test_p5_state.py backend/tests/p5/test_p5_s1_tools.py backend/tests/p5/test_p5_run_foundation.py backend/tests/p5/test_p5_run_gate.py backend/tests/p5/test_p5_evidence_bridge.py -o addopts='' -q -ra
+if ($LASTEXITCODE -ne 0) { throw 'Focused regression failed' }
+& $Py -m pytest backend/tests -o addopts='' -q -ra; if ($LASTEXITCODE -ne 0) { throw 'Full backend regression failed' }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\test_all.ps1
+$QualityExit = $LASTEXITCODE
+Write-Host ('test_all.ps1 exit=' + $QualityExit)
+git rev-parse HEAD 'HEAD^{tree}'; git status --porcelain
+Stop-Transcript
+if ($QualityExit -ne 0) { throw 'Quality gate failed; preserve evidence and stop' }
+```
+
+`setup.ps1 -SkipDatabase` avoids migrating a persistent application database; `test_all.ps1` performs its Alembic smoke on a temporary DB and also runs the frontend gates. Do not use `-BackendOnly`. Record actual 1552/443 collection, pass/fail/skip totals and skipped node IDs/reasons, Python and Node versions, SHA/tree, native exit codes and the final quality summary. Optional Playwright is not requested and must be reported skipped, not passed. On an early failure preserve the transcript (invoke `Stop-Transcript` manually); do not upload `.env`, credentials, databases or real data. Windows, real OCR, browser, model and GPU were not executed in this increment. `GOLD-EX-11=FAIL / NOT PROVEN`; projection refusal, omission/P3 representability and checkpoint compatibility remain separately gated. `P5_S2_B1=ACCEPTED_MERGED`; `P5_S2_B2=FINAL_VERIFICATION_REQUIRED`; `P5=IN_REVIEW_NOT_ACCEPTED`; issue #14 remains open. No merge, approval or runtime activation. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-S2-B2 owner acceptance and Windows evidence record (2026-12-05)
+
+### Scope, authority and restored entry
+
+Repository owner `Muhammed-Fathi` (OWNER association) explicitly accepted the bounded integrated B2 capacity correction and D-09 correction in [OWNER-ACCEPT-P5-S2-B2-CAPACITY](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/52#issuecomment-7442556085), created/updated 2026-12-05T17:50:44Z. The accepted candidate is PR #52 entry HEAD `e552b8dd67b2d7cb6f2bf54d2c68049972fd4436`, tree `d26d58852acaed3900d6a06b88c311791e2d1b84`, with accepted main `0c9bb18f87e320f27b4ab9e4a39ac869a8dab2d5` as an ancestor. The owner authorizes only append-only records in this report and `PHASE_PROGRESS.md`; acceptance was recorded in the roadmap before this report append. This is bounded owner acceptance, not agent self-approval, a merge or overall Phase 5 acceptance.
+
+At the first entry attempt the restored original checkout had local HEAD `91bbca728273b676f9669e3c39c597c44257849b`, shallow history, and eight unstaged tracked modifications; the agent correctly stopped under the exact-entry instruction. Central Engineering then explicitly authorized non-destructive recovery. Read-only discovery found no staged or non-ignored untracked paths; comparison with the published candidate tree's 306 blob entries showed all 306 tracked working-file contents match the published candidate, including the eight modified paths. No unpublished tracked content or non-ignored untracked work was identified; ignored files were not inspected. The original checkout and all its contents were left untouched. A fresh isolated full-history clone of the same assigned branch at `/tmp/p5-b2-owner-acceptance-clone` established the clean exact entry HEAD/tree above, live remote/PR identity and accepted-main ancestry from actual Git history. This is an execution-environment recovery only, not a new branch or an incorporation of other changes.
+
+### Owner-executed Windows evidence — reviewed by Central Engineering, not executed by Arena
+
+Central Engineering reviewed both the owner's PowerShell transcript and separately supplied complete console output. The transcript omitted some native console output; the separately supplied console output supplied the missing results. These are owner-executed results as reported and independently reviewed by Central Engineering; Arena did not execute Windows or independently retrieve those files in this continuation.
+
+| Evidence | Owner result |
+|---|---|
+| Platform | Windows build 22621; PowerShell 5.1; Python 3.12.9; Node v24.15.0 |
+| Setup and dependencies | Setup PASS in 131 seconds; hash-locked dependencies installed; `pip check` reports no broken requirements |
+| Collection | Whole backend 1552; P3 443 |
+| D-09 / focused | D-09 1 passed in 9.33 seconds; focused regression 312 passed in 138.71 seconds |
+| Full backend | 1548 passed, 0 failed, 4 skipped in 797.95 seconds |
+| Skip identities | Four POSIX fake-engine cases in `backend/tests/p3/test_p3_ocr_integration.py`, lines 382, 425, 458 and 932 |
+| Frontend | 13 passed |
+| Migration / API / scanner | Disposable migration upgrade/downgrade/upgrade PASS; OpenAPI 17 paths, 18 operations, 43 schemas; scanner PASS |
+| Full quality gate | 12 PASS, 0 FAIL, 1 SKIP in 875.5 seconds; `QUALITY_GATE_EXIT=0`; `B2_WINDOWS_VERIFICATION=PASS` |
+| Optional gate / identity | Playwright NOT EXECUTED; entry and final HEAD/tree matched the accepted candidate; final clean-worktree gate passed |
+
+The four skipped tests and optional Playwright were not passed. No new live OCR success is claimed; `GOLD-EX-11=FAIL / NOT PROVEN` remains unchanged. The owner explicitly accepts the actual Windows **Node 24** result together with the successful exact-head hosted **Node 22** frontend evidence for this bounded increment only. This does not claim fresh local Windows Node 22 verification or general Node 24 platform compatibility. No additional Windows run is required solely for this documentation-only continuation if accepted executable equality is established.
+
+### Hosted entry evidence and continuation checks
+
+On entry HEAD `e552b8dd67b2d7cb6f2bf54d2c68049972fd4436`, GitHub Actions job metadata shows success for [push CI 47543093273](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47543093273) (backend Python 3.12 job 145745543154, frontend Node 22 job 145745543457) and [PR CI 47543101458](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47543101458) (backend job 145745569520, frontend job 145745569787). Both backend jobs report successful Ruff lint/format, backend tests, migration smoke, OpenAPI and scanner; both frontend jobs report ESLint, TypeScript, Vitest and production build success. Central Engineering independently retrieved the push backend log and confirmed `APP_GIT_SHA` matches the accepted HEAD and Python 3.12.16 was used; this log finding is attributed to Central Engineering, not Arena's raw-log retrieval. Quiet hosted output is not used to infer per-test totals.
+
+For the documentation continuation, Linux CPython 3.11.2 used an external venv with the unchanged locked dependencies installed by `/usr/bin/python -m pip install --no-deps --require-hashes --only-binary=:all: --index-url https://pypi.org/simple --target /tmp/p5-b2-accept-venv/lib/python3.11/site-packages -r requirements/requirements-dev.lock` (exit 0). `/tmp/p5-b2-accept-venv/bin/python -m pytest -o addopts='' -o cache_dir=/tmp/p5-b2-accept-cache -q backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes` exited 0: 1 passed in 6.07 seconds. Separate entry-archive and current-tree `... -m pytest -o addopts='' -o cache_dir=<external-cache> --collect-only -q backend/tests` runs exited 0 and produced identical ordered node-ID lists: 1552 total, P2 284, P3 443, P4 379, P5 312, other 134. `/tmp/p5-b2-accept-venv/bin/python scripts/python/scan_repository.py`, `git diff --check`, `... -m ruff check .`, and `... -m ruff format --check .` exited 0 (scanner 306 tracked files; 151 files already formatted). The ellipses denote the same external venv interpreter. These are supplementary local checks, not a new Windows run or final hosted CI result.
+
+Before the continuation commit, exact byte-prefix and recursive Git tree comparisons must verify both old documentation blobs are preserved as prefixes and every other tree entry, including handoff, source, tests, fixtures, dependencies, migrations, guards and CI configuration, is unchanged. This report is written before publication and does not claim future final-head CI results; the PR continuation evidence comment must provide final HEAD/tree, parent and exact push/PR jobs after observing them.
+
+**Boundaries:** owner acceptance covers B2 capacity only, pending owner-controlled integration. Producer projection refusal, omission boundaries, P3 representability, checkpoint compatibility and all subsequent obligations remain separately gated. No new functionality, dependency, migration, guard, runtime activation, external communication, future-phase work, agent merge or overall Phase 5 acceptance. `P5_S2_B1=ACCEPTED_MERGED`; `P5_S2_B2_CAPACITY=OWNER_ACCEPTED_PENDING_INTEGRATION`; `P5=IN_REVIEW_NOT_ACCEPTED`. Issue #14 stays open. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.
+
 ## 20. P5-S2-B5-core implementation record — guarded demo reset against migration `0008` (2026-12-05)
 
 - **Written owner authorization (recorded in `PHASE_PROGRESS.md` prior to code edits):** [OWNER-AUTHORIZE-P5-S2-B5-CORE, comment 7439358293](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7439358293) (`Muhammed-Fathi`, `OWNER`, `2026-12-05T14:10:59Z`).

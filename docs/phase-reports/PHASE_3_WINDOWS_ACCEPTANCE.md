@@ -1163,3 +1163,28 @@ Current collection, measured on the P5-S1 corrected tree before this note was wr
 ## P5-S1 baseline-window correction collection re-measurement (2026-11-24)
 
 Current collection, measured on the P5-S1 corrected tree before this note was written: **1526 collected**, of which **443** are the P3 suite. The P3 suite is unchanged at 443 and no test was deleted; the whole-backend total moved from 1524 to 1526 through 2 added P5-S1 tool-adapter tests covering the accepted 365-day baseline window (out-of-window rejection and exact inclusive-boundary acceptance). The P5 suite moved 284 -> 286 and the P2 suite stays at 284; the P3 suite is unchanged. This is **collection evidence only**: it is not a passed-test count, not a new Windows acceptance and not a test result. Executed locally on Linux CPython 3.11.2 (CI uses 3.12); Windows `test_all.ps1` was not run by the agent. The append was authorized by the repository owner in the working session on 2026-11-24, recorded in `docs/roadmap/PHASE_PROGRESS.md` before this edit; the collection-pairing guard itself was not modified.
+
+## P5-S2-B1-R1 owner-authorized D-09 collection pairing (2026-12-05; collection only)
+
+Under repository owner `Muhammed-Fathi`'s explicit [OWNER-AUTHORIZE-P5-S2-B1-D09-1546-443](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/51#issuecomment-7438848749) (comment `7438848749`, created/updated `2026-12-05T13:34:17Z`), verified and recorded in `PHASE_PROGRESS.md` before this edit, the current B1-A-prime executable candidate at `94f27c729a61f8916c96dacd9f51aee566c4ed24` measures **1546 collected**, of which **443** are the P3 suite.
+
+| Suite | Current collected count |
+|---|---:|
+| Whole backend | **1546 collected** |
+| P3 | **443** |
+| P2 | 284 |
+| P4 | 379 |
+| P5 | 306 |
+| Other | 134 |
+
+These are **collection counts, NOT passed-test counts or new Windows acceptance**. All 1526 accepted-baseline test node IDs are preserved, with 20 authorized P5 additions. This D-09 correction changes documentation only; all earlier collection checkpoints, accepted Windows evidence, historical test results, and original P3 handoff statements remain intact.
+
+Central Engineering independently retrieved the original hosted Python 3.12 [push backend job 145683628721](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47523127209/job/145683628721) and [PR backend job 145683844425](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47523196214/job/145683844425). Per its supplied verification, both logs report the sole failing test `backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes`, with `AssertionError: handoff should quote the whole-backend collection 1546`. This finding is attributed to **Central Engineering**, not Arena's own raw-log retrieval. Arena's independently executed local pre-correction run on unsupported Python 3.11.2 had 1545 passed / 1 failed; that is separate supplementary evidence, not a Windows or supported-Python acceptance claim.
+
+The executable tree, collection guard, P3 suite and safety criteria are unchanged. Final exact-head hosted CI and owner Windows verification remain separate gates; see `PHASE_5_REPORT.md` for continuation results and exact instructions. `GOLD-EX-11=FAIL / NOT PROVEN` remains unchanged. No merge, self-approval, runtime activation or Phase 5 acceptance is implied. `P5=IN_REVIEW_NOT_ACCEPTED`. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.
+
+## P5-S2-B2 integrated owner-authorized D-09 pairing (2026-12-05; collection only)
+
+Under repository owner `Muhammed-Fathi`'s [OWNER-AUTHORIZE-P5-S2-B2-D09-1552-443](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/52#issuecomment-7441359593), verified and recorded in `PHASE_PROGRESS.md` before this append, the integrated candidate with entry HEAD `d23b975996a99c64f648dab67949f6e8be328dc6` measures **1552 collected**, of which **443** are the P3 suite. Breakdown: P2 284, P3 443, P4 379, P5 312, other 134. These are collection counts, not a passed-test count or new Windows acceptance. Local re-collection used Linux CPython 3.11.2; owner Windows execution was not performed by the agent.
+
+Central Engineering reports that the sole failure in each of the prior exact-entry [push backend job 145740690598](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47541544426/job/145740690598) and [PR backend job 145740722765](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47541554291/job/145740722765) was the unchanged D-09 collection-handoff guard requiring 1552. That raw-log finding is attributed to Central Engineering; the agent's previous raw-log retrieval failed. The prior local full run independently had 1551 passed / one D-09 failure. This append preserves all historical handoff records, all tests and the guard, and does not constitute an OCR or Windows result. Exact-final-head hosted CI and independent owner Windows verification remain separate gates. `GOLD-EX-11=FAIL / NOT PROVEN`; `P5=IN_REVIEW_NOT_ACCEPTED`. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.
