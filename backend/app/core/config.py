@@ -41,6 +41,14 @@ def validate_loopback_http_url(value: str) -> str:
         raise ValueError("loopback http:// URL required")
     if parts.username or parts.password or parts.query or parts.fragment:
         raise ValueError("loopback URL must not carry credentials, query or fragment")
+    if parts.path not in ("", "/"):
+        raise ValueError("loopback base URL must be an origin without a path")
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError("loopback URL port must be an integer in 1..65535") from None
+    if port == 0:
+        raise ValueError("loopback URL port must be in 1..65535")
     host = parts.hostname.lower()
     if host == "localhost":
         return candidate
@@ -50,8 +58,15 @@ def validate_loopback_http_url(value: str) -> str:
         raise ValueError(
             "only literal loopback hosts (127.0.0.1, ::1, localhost) are allowed"
         ) from None
-    if not address.is_loopback:
-        raise ValueError("only loopback addresses are allowed")
+    # Do not rely on ``address.is_loopback``: Python 3.12 reports True for the
+    # IPv4-mapped IPv6 literal ``::ffff:127.0.0.1`` whereas 3.11 reports False.
+    # Only the canonical 127.0.0.1 and ::1 literals are accepted on every runtime;
+    # IPv4-mapped / 6to4 / Teredo transition addresses are always refused.
+    if isinstance(address, ipaddress.IPv6Address):
+        if address != ipaddress.IPv6Address("::1") or address.ipv4_mapped is not None:
+            raise ValueError("only ::1 (never IPv4-mapped IPv6) is allowed")
+    elif address != ipaddress.IPv4Address("127.0.0.1"):
+        raise ValueError("only 127.0.0.1 is allowed")
     return candidate
 
 

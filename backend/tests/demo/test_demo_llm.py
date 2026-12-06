@@ -430,10 +430,24 @@ def test_fallback_records_missing_baseline_and_exclusions_without_interpretation
     ],
 )
 def test_loopback_url_validator_rejects_non_plain_loopback(url: str) -> None:
-    with pytest.raises(ValueError):
-        validate_loopback_http_url(url)
-    with pytest.raises(ValueError):
-        OllamaProvider(base_url=url, model="qwen2.5:3b-instruct")
+    # Extra mapped/hex/port/path variants checked inside this test to preserve
+    # the authorized 1745 / 443 D-09 collection inventory while proving that
+    # Python 3.11 and 3.12 reject IPv4-mapped loopback identically.
+    candidates = (
+        url,
+        "http://[::ffff:7f00:1]:11434",
+        "http://[0:0:0:0:ffff:127.0.0.1]:11434",
+        "http://127.0.0.2:11434",
+        "http://127.0.0.1:badport",
+        "http://127.0.0.1:70000",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:11434/api",
+    )
+    for candidate in candidates:
+        with pytest.raises(ValueError):
+            validate_loopback_http_url(candidate)
+        with pytest.raises(ValueError):
+            OllamaProvider(base_url=candidate, model="qwen2.5:3b-instruct")
 
 
 def test_loopback_url_validator_accepts_only_localhost_and_ipv4_loopback() -> None:
