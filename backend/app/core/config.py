@@ -5,16 +5,19 @@ No secret is ever given a real default and ``.env`` is gitignored; see
 ``.env.example`` for the documented keys.
 
 Settings cover the P1 foundation (ASGI bind address, SQLite URL, environment
-name, optional explicit git SHA) and the P2 additions the patient domain needs:
-session lifetime, login throttling, demo mode and the local demo seed password.
-Ollama/Tesseract/OCR settings are deliberately **not** defined yet (P3/P5), and
+name, optional explicit git SHA), P2 session/demo settings, P3 OCR/Tesseract
+settings, and the owner-authorized isolated academic demo settings: the
+disabled-by-default ``DEMO_WORKFLOW_ENABLED`` gate, its separate SQLite URL, and
+loopback-only Ollama drafting with an honest deterministic fallback.
 ``.env.example`` is updated in the same change that introduces a key.
 """
 
 from __future__ import annotations
 
+import ipaddress
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,8 +26,48 @@ from app.core.paths import REPO_ROOT, RUNTIME_DIR
 from app.core.version import UNKNOWN_GIT_SHA, resolve_git_sha
 
 DEFAULT_DATABASE_URL = f"sqlite:///{(RUNTIME_DIR / 'app.db').as_posix()}"
+DEFAULT_DEMO_WORKFLOW_DATABASE_URL = f"sqlite:///{(RUNTIME_DIR / 'demo_workflow.db').as_posix()}"
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+SUPPORTED_LOCAL_MODEL = "qwen2.5:3b-instruct"
 
 Environment = Literal["local", "ci", "test"]
+
+
+def validate_loopback_http_url(value: str) -> str:
+    """Accept only plain-HTTP loopback base URLs (no credentials/query/fragment)."""
+    candidate = value.strip().rstrip("/")
+    parts = urlsplit(candidate)
+    if parts.scheme != "http" or not parts.hostname:
+        raise ValueError("loopback http:// URL required")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError("loopback URL must not carry credentials, query or fragment")
+    if parts.path not in ("", "/"):
+        raise ValueError("loopback base URL must be an origin without a path")
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError("loopback URL port must be an integer in 1..65535") from None
+    if port == 0:
+        raise ValueError("loopback URL port must be in 1..65535")
+    host = parts.hostname.lower()
+    if host == "localhost":
+        return candidate
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError(
+            "only literal loopback hosts (127.0.0.1, ::1, localhost) are allowed"
+        ) from None
+    # Do not rely on ``address.is_loopback``: Python 3.12 reports True for the
+    # IPv4-mapped IPv6 literal ``::ffff:127.0.0.1`` whereas 3.11 reports False.
+    # Only the canonical 127.0.0.1 and ::1 literals are accepted on every runtime;
+    # IPv4-mapped / 6to4 / Teredo transition addresses are always refused.
+    if isinstance(address, ipaddress.IPv6Address):
+        if address != ipaddress.IPv6Address("::1") or address.ipv4_mapped is not None:
+            raise ValueError("only ::1 (never IPv4-mapped IPv6) is allowed")
+    elif address != ipaddress.IPv4Address("127.0.0.1"):
+        raise ValueError("only 127.0.0.1 is allowed")
+    return candidate
 
 
 class Settings(BaseSettings):
@@ -219,6 +262,85 @@ class Settings(BaseSettings):
         ),
     )
 
+    # --- Emergency academic demonstration workflow (Arena 9) -----------------
+    # Disabled by default. Both DEMO_MODE=true and DEMO_WORKFLOW_ENABLED=true are
+    # required (and APP_ENV must be local/test) before any /demo/workflow route
+    # is mounted, preserving the default P1-P3 OpenAPI and safety guards.
+    demo_workflow_enabled: bool = Field(
+        default=False,
+        description=(
+            "Mounts the isolated /api/v1/demo/workflow router only when DEMO_MODE "
+            "is also true and APP_ENV is local or test. False by default."
+        ),
+    )
+    demo_workflow_database_url: str = Field(
+        default=DEFAULT_DEMO_WORKFLOW_DATABASE_URL,
+        description=(
+            "Separate isolated SQLite store for demo run snapshots, approval "
+            "decisions, in-app tasks and notifications. Never the accepted app.db."
+        ),
+    )
+
+    @field_validator("demo_workflow_database_url")
+    @classmethod
+    def _resolve_demo_sqlite_path(cls, value: str) -> str:
+        resolved = cls._resolve_sqlite_path(value)
+        if not resolved.startswith("sqlite"):
+            raise ValueError("demo workflow store must be SQLite")
+        return resolved
+
+    # --- P5 local drafting provider (loopback Ollama + honest fallback) ------
+    ollama_base_url: str = Field(
+        default=DEFAULT_OLLAMA_BASE_URL,
+        description="Loopback-only Ollama base URL. Non-loopback hosts are refused.",
+    )
+    ollama_model: str | None = Field(
+        default=None,
+        description=(
+            "Configured local Ollama model tag (supported demo model: "
+            "qwen2.5:3b-instruct). Unset means not configured: deterministic fallback."
+        ),
+    )
+    ollama_timeout_seconds: float = Field(
+        default=45.0,
+        ge=1.0,
+        le=180.0,
+        description="Per-attempt wall-clock timeout for local Ollama drafting.",
+    )
+    llm_fallback_enabled: bool = Field(
+        default=True,
+        description=(
+            "When true, unavailable/timeout/invalid Ollama output degrades to a "
+            "labelled deterministic fallback. When false, returns 503 E_MODEL_UNAVAILABLE."
+        ),
+    )
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def _validate_ollama_loopback(cls, value: str) -> str:
+        return validate_loopback_http_url(value)
+
+    @field_validator("ollama_model", mode="before")
+    @classmethod
+    def _empty_model_is_none(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                return None
+            if len(cleaned) > 64 or any(ch.isspace() for ch in cleaned):
+                raise ValueError("OLLAMA_MODEL must be a bounded non-blank model tag")
+            return cleaned
+        return value
+
+    @property
+    def demo_workflow_active(self) -> bool:
+        """True only inside an explicitly enabled local/test synthetic demo."""
+        return bool(
+            self.demo_mode and self.demo_workflow_enabled and self.app_env in ("local", "test")
+        )
+
     @field_validator("demo_seed_password", mode="before")
     @classmethod
     def _empty_password_is_none(cls, value: object) -> object:
@@ -251,8 +373,12 @@ def reset_settings_cache() -> None:
 
 __all__ = [
     "DEFAULT_DATABASE_URL",
+    "DEFAULT_DEMO_WORKFLOW_DATABASE_URL",
+    "DEFAULT_OLLAMA_BASE_URL",
+    "SUPPORTED_LOCAL_MODEL",
     "UNKNOWN_GIT_SHA",
     "Settings",
     "get_settings",
     "reset_settings_cache",
+    "validate_loopback_http_url",
 ]

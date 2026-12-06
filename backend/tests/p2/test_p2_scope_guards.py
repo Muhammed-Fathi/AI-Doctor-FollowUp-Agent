@@ -149,13 +149,36 @@ def test_p2_tables_still_exist_and_no_later_phase_table_appears() -> None:
 
 
 #: Owner decision D-14 (PR #47 comment 7122838674) authorized the P5-S0 state
-#: modules. Owner decision **D-15** (P5-S1 in-session authorization, 2026-11-24)
-#: adds exactly one further module - the bounded read-only tool adapters - so the
-#: authorized paths relative to ``backend/app/agents`` are now precisely these
-#: three. This is a *new* S1 decision, not a retroactive widening of D-14: every
-#: other path under ``agents`` - and the whole ``llm`` package - stays forbidden,
-#: and this remains an exact-path allowlist, never a directory-wide exemption.
-AUTHORIZED_AGENT_MODULE_PATHS = ("__init__.py", "state.py", "tools.py")
+#: modules; D-15 (P5-S1, 2026-11-24) added ``tools.py``. The owner emergency
+#: academic demo authorization (PR #49 comment 7453560982,
+#: ``OWNER-AUTHORIZE-EMERGENCY-ACADEMIC-DEMO-DELIVERY``, 2026-12-06) adds
+#: exactly one bounded single-process demo graph module, ``demo_graph.py``,
+#: and the closed ``llm`` adapter package below. Every other path stays
+#: forbidden: exact-path allowlists, never directory-wide exemptions.
+AUTHORIZED_AGENT_MODULE_PATHS = ("__init__.py", "state.py", "tools.py", "demo_graph.py")
+AUTHORIZED_LLM_MODULE_PATHS = (
+    "__init__.py",
+    "contracts.py",
+    "grounding.py",
+    "fallback.py",
+    "ollama.py",
+    "prohibited_terms.json",
+)
+LANGGRAPH_ALLOWED_FILE = BACKEND_APP / "agents" / "demo_graph.py"
+
+
+def _stray_llm_modules(app_root: Path) -> list[str]:
+    """Every file under ``app_root/llm`` outside the exact demo adapter allowlist."""
+    llm_root = app_root / "llm"
+    if not llm_root.exists():
+        return []
+    return sorted(
+        path.relative_to(app_root).as_posix()
+        for path in llm_root.rglob("*")
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and path.relative_to(llm_root).as_posix() not in AUTHORIZED_LLM_MODULE_PATHS
+    )
 
 
 def _stray_agent_modules(app_root: Path) -> list[str]:
@@ -198,10 +221,11 @@ def test_no_later_phase_module_exists() -> None:
     present = {path.name for path in app_sources()}
     assert forbidden.isdisjoint(present)
 
-    # D-14: the ``agents`` package may hold only the two authorized S0 modules.
+    # D-14/D-15 + emergency demo authorization: exact allowlists only.
     stray = _stray_agent_modules(BACKEND_APP)
     assert stray == [], f"unauthorized module(s) under agents: {stray}"
-    assert not (BACKEND_APP / "llm").exists()
+    stray_llm = _stray_llm_modules(BACKEND_APP)
+    assert stray_llm == [], f"unauthorized module(s) under llm: {stray_llm}"
 
     # ``extraction.py`` may exist only as the P3 service module, never as a
     # top-level router or an agent-side module.
@@ -212,9 +236,22 @@ def test_no_later_phase_module_exists() -> None:
     )
 
 
-def test_d15_allowlist_is_exactly_the_three_authorized_modules() -> None:
-    """D-15 (owner, in-session, 2026-11-24): the tuple is exact, never a prefix."""
-    assert AUTHORIZED_AGENT_MODULE_PATHS == ("__init__.py", "state.py", "tools.py")
+def test_demo_authorized_agent_and_llm_allowlists_are_exact() -> None:
+    """Exact tuples, never a prefix (D-14/D-15 + PR #49 comment 7453560982)."""
+    assert AUTHORIZED_AGENT_MODULE_PATHS == (
+        "__init__.py",
+        "state.py",
+        "tools.py",
+        "demo_graph.py",
+    )
+    assert AUTHORIZED_LLM_MODULE_PATHS == (
+        "__init__.py",
+        "contracts.py",
+        "grounding.py",
+        "fallback.py",
+        "ollama.py",
+        "prohibited_terms.json",
+    )
 
 
 def test_d14_allowlist_rejects_every_other_agents_module(tmp_path: Path) -> None:
@@ -234,6 +271,8 @@ def test_d14_allowlist_rejects_every_other_agents_module(tmp_path: Path) -> None
 
     for name in (
         "orchestrator.py",
+        "graph.py",
+        "demo_graph_v2.py",
         "tool_adapter.py",
         "tool_adapters.py",
         "agent_tools.py",
@@ -265,16 +304,35 @@ def test_d14_allowlist_rejects_every_other_agents_module(tmp_path: Path) -> None
     # assertion compares no platform-dependent separator.
     assert all("/" in item and "\\" not in item for item in _stray_agent_modules(app_root))
 
+    # Nested demo_graph package is NOT the flat authorized demo_graph.py.
+    nested_graph = app_root / "agents" / "demo_graph" / "nodes.py"
+    nested_graph.parent.mkdir()
+    nested_graph.write_text("", encoding="utf-8")
+    assert "agents/demo_graph/nodes.py" in _stray_agent_modules(app_root)
+
+
+def test_llm_allowlist_rejects_every_unauthorized_module(tmp_path: Path) -> None:
+    """The ``llm`` package is an exact file allowlist, never a wildcard."""
+    app_root = tmp_path / "app"
+    (app_root / "llm").mkdir(parents=True)
+    for name in AUTHORIZED_LLM_MODULE_PATHS:
+        (app_root / "llm" / name).write_text("", encoding="utf-8")
+    assert _stray_llm_modules(app_root) == []
+    for name in ("client.py", "openai.py", "prompts.py", "prohibited_terms.py"):
+        stray = app_root / "llm" / name
+        stray.write_text("", encoding="utf-8")
+        assert f"llm/{name}" in _stray_llm_modules(app_root)
+        stray.unlink()
+
 
 def test_no_forbidden_import_appears_in_application_code() -> None:
-    """No model, agent or egress library is imported anywhere.
-
-    These stay forbidden globally in every phase; P3 did not relax this list.
-    """
+    """No egress/model SDK anywhere; ``langgraph`` confined to ``demo_graph.py``."""
     offenders: list[str] = []
     for path in app_sources():
         text = path.read_text(encoding="utf-8")
         for module in FORBIDDEN_IMPORTS:
+            if module == "langgraph" and path == LANGGRAPH_ALLOWED_FILE:
+                continue
             if f"import {module}" in text or f"from {module}" in text:
                 offenders.append(f"{path.relative_to(REPO_ROOT)} -> {module}")
 

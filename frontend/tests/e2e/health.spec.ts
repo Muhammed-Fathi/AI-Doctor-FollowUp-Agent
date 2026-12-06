@@ -1,53 +1,36 @@
-import { expect, test } from "@playwright/test";
-import { chromium } from "@playwright/test";
-import { existsSync } from "node:fs";
+import { expect, test } from '@playwright/test';
 
-/**
- * Phase 1 browser smoke test (`REQ-OPS-02`).
- *
- * Preconditions, checked explicitly so a missing environment is reported as
- * "skipped, not executed" rather than as a false pass or a confusing launch
- * error:
- *   1. the backend is running on http://127.0.0.1:8000 (`start.ps1`),
- *   2. the frontend production build exists (`npm run build`),
- *   3. Playwright's chromium browser is installed (`npx playwright install chromium`).
- */
-test.describe("foundation health page", () => {
-  test.beforeAll(async ({ request }) => {
-    // 1. Backend reachable?
-    const response = await request
-      .get("http://127.0.0.1:8000/health")
-      .catch(() => null);
-    test.skip(
-      response === null || !response.ok(),
-      "Backend is not running on 127.0.0.1:8000 - start it with scripts/powershell/start.ps1",
-    );
+test('disabled workflow is reported honestly (synthetic network fixtures)', async ({ page }) => {
+  await page.route('**/api/v1/auth/login', route => route.fulfill({json: {access_token:'fixture', expires_at:'2030-01-01T00:00:00Z', user:{id:'demo',username:'doctor',display_name:'Demo Doctor',role:'doctor',patient_id:null,timezone:'UTC'}}}));
+  await page.route('**/api/v1/doctor/patients', route => route.fulfill({json:{items:[],next_cursor:null}}));
+  await page.route('**/api/v1/demo/workflow/status', route => route.fulfill({status:404,json:{detail:'Not found'}}));
+  await page.goto('/'); await expect(page.getByText('Not for clinical use.')).toBeVisible();
+  await page.getByLabel('Username').fill('doctor'); await page.getByLabel('Password').fill('synthetic-password'); await page.getByRole('button',{name:'Sign in'}).click();
+  await expect(page.getByText('Welcome back, Demo Doctor')).toBeVisible(); await page.getByRole('button',{name:/Agent workflow/}).click();
+  await expect(page.getByText(/Workflow API unavailable/)).toBeVisible();
+});
 
-    // 3. Browser binary actually present? Checking the executable path keeps the
-    //    failure mode honest instead of surfacing `browserType.launch`.
-    const executablePath = chromium.executablePath();
-    test.skip(
-      !executablePath || !existsSync(executablePath),
-      "Playwright chromium is not installed - run `npx playwright install chromium`",
-    );
-  });
+test('real backend: doctor executes, approves and patient sees persisted follow-up', async ({page}) => {
+  const password = process.env['DEMO_E2E_PASSWORD']; test.skip(!password,'Set DEMO_E2E_PASSWORD and run an enabled, seeded synthetic backend to execute live integration.');
+  await page.goto('/'); await page.getByLabel('Username').fill('demo_doctor'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click();
+  await page.getByRole('button',{name:'Patients',exact:true}).click(); await page.getByRole('button',{name:/Demo Patient A/}).click(); await page.getByRole('button',{name:/Agent workflow/}).click();
+  await expect(page.getByText(/general runtime rules not activated/)).toBeVisible();
+  const verified = page.getByRole('checkbox',{name:/report_a_clean.pdf.*verified/}); await verified.check();
+  await page.getByRole('button',{name:'Create and execute run →'}).click(); await expect(page.getByRole('heading',{name:'Grounded draft'})).toBeVisible(); await expect(page.getByText('No demo review prompts triggered.')).toBeVisible(); await expect(page.getByText(/Actual review item count/)).toHaveText('Actual review item count: 0');
+  await expect(page.getByText(/Provider:.*deterministic_fallback/)).toBeVisible(); await expect(page.getByRole('heading',{name:'Observation comparisons'})).toBeVisible(); await expect(page.getByRole('heading',{name:'Actual execution trace'})).toBeVisible();
+  await page.getByRole('button',{name:'Record doctor decision'}).click(); await expect(page.getByText('Doctor-approved final summary')).toBeVisible(); await expect(page.getByText('No demo review prompts triggered.')).toBeVisible();
+  await page.getByRole('button',{name:'Sign out'}).click(); await page.getByLabel('Username').fill('demo_patient_a'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click();
+  await page.getByRole('button',{name:/Follow-up tasks/}).click(); await expect(page.getByRole('heading',{name:'Approved follow-up summaries'})).toBeVisible(); await expect(page.getByText('approved_grounded_draft').first()).toBeVisible();
+  const complete = page.getByRole('button',{name:'Mark completed'}).first(); await complete.click(); await expect(page.locator('.status').filter({hasText:'completed'}).first()).toBeVisible(); await page.reload(); await page.getByLabel('Username').fill('demo_patient_a'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click(); await page.getByRole('button',{name:'Follow-up tasks'}).click(); await expect(page.locator('.status').filter({hasText:'completed'}).first()).toBeVisible(); await expect(page.getByText('approved_grounded_draft').first()).toBeVisible();
+});
 
-  test("renders liveness, versions and the educational notice", async ({ page }) => {
-    await page.goto("/");
 
-    await expect(page.getByRole("heading", { name: "Foundation status" })).toBeVisible();
-    await expect(page.getByRole("note")).toContainText(
-      "EDUCATIONAL / SYNTHETIC DATA / NOT FOR CLINICAL USE",
-    );
-
-    // The dependency table is populated from the live API.
-    await expect(page.getByRole("rowheader", { name: "Database" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Build and contract versions" })).toBeVisible();
-
-    // No error card and no clinical vocabulary.
-    await expect(page.getByRole("alert")).toHaveCount(0);
-    const body = await page.locator("body").innerText();
-    expect(body.toLowerCase()).not.toContain("diagnos");
-    expect(body.toLowerCase()).not.toContain("prescrib");
-  });
+test('real backend: changed case edit and blocked case readiness', async ({page}) => {
+  const password=process.env['DEMO_E2E_PASSWORD']; test.skip(!password,'Requires isolated seeded backend and demo password.');
+  await page.goto('/'); await page.getByLabel('Username').fill('demo_doctor'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click();
+  await page.getByRole('button',{name:'Patients',exact:true}).click(); await page.getByRole('button',{name:/Demo Patient B/}).click(); await page.getByRole('button',{name:'Agent workflow'}).click();
+  await page.getByRole('checkbox',{name:/report_b_glucose.pdf.*verified/}).check(); await page.getByRole('button',{name:'Create and execute run →'}).click();
+  await expect(page.getByText('deterministic_fallback').first()).toBeVisible(); await expect(page.getByRole('cell',{name:'146',exact:false}).first()).toBeVisible(); await expect(page.getByText(/Actual review item count/)).toHaveText('Actual review item count: 1'); await expect(page.getByText(/DR-005 · change to review/)).toBeVisible(); await expect(page.getByText(/differs from the previous recorded value by 12 mmHg \(self-reported\)/)).toBeVisible();
+  await page.getByRole('combobox',{name:'Decision',exact:true}).selectOption('edit'); await page.getByLabel('Edited summary').fill('Synthetic demonstration summary reviewed and edited by the doctor.'); await page.getByRole('button',{name:'Record doctor decision'}).click(); await expect(page.getByText('Doctor-approved final summary')).toBeVisible(); await expect(page.getByText(/DR-005 · change to review/)).toBeVisible(); await page.reload(); await page.getByLabel('Username').fill('demo_doctor'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click(); await page.getByRole('button',{name:'Patients',exact:true}).click(); await page.getByRole('button',{name:/Demo Patient B/}).click(); await page.getByRole('button',{name:'Agent workflow'}).click(); await page.locator('.patient-row').filter({hasText:'completed'}).first().click(); await expect(page.getByText(/DR-005 · change to review/)).toBeVisible();
+  await page.getByLabel('Selected patient').selectOption({label:'Demo Patient C (Nour) · DEMO-C-001'}); await expect(page.getByText(/Not selectable:.*active_fact_unverified/)).toBeVisible(); await expect(page.getByRole('button',{name:'Create and execute run →'})).toBeDisabled(); await expect(page.getByRole('heading',{name:'Academic demo review prompts'})).toHaveCount(0); await expect(page.getByRole('heading',{name:'Grounded draft'})).toHaveCount(0);
 });

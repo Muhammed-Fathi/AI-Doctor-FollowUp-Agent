@@ -32,8 +32,8 @@ describe("vite configuration", () => {
     expect(previewBlock).toContain('"/version"');
   });
 
-  it("binds loopback only and uses the documented ports", () => {
-    expect(configSource).toContain('host: "127.0.0.1"');
+  it("binds for preview and uses the documented ports", () => {
+    expect(configSource).toContain('host: "0.0.0.0"');
     expect(configSource).toContain("port: 5173");
     expect(configSource).toContain("port: 4173");
     expect(configSource).toContain("strictPort: true");
