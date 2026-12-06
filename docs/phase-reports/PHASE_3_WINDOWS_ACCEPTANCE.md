@@ -1204,3 +1204,9 @@ Under repository owner `Muhammed-Fathi`'s [OWNER-AUTHORIZE-P5-F0-R3-AND-D09-1661
 R3 changed **one test fixture only** (`backend/tests/p5/test_p5_run_foundation.py`): the explicit `sqlite3` autocommit capability cases now pass the real `True`/`False` singletons or `sqlite3.LEGACY_TRANSACTION_CONTROL` instead of `int(mode)`, which a native Python 3.12 setter rejects. No test was added, removed or renamed, which is why the collection is unchanged.
 
 These are **collection counts only** — not a passed-test count, and not new Windows acceptance. The historical records above, including the earlier 1606/443 note, are preserved verbatim and were not edited. Local re-collection used Linux CPython 3.11.2 (CI runs Python 3.12.16); owner Windows execution (`test_all.ps1`) was not performed by the agent. `GOLD-EX-11=FAIL / NOT PROVEN`; `P5=IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=FINAL_OWNER_VERIFICATION_REQUIRED`. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.
+
+## 2026-12-06 — P5-S2-B2 omission alignment R1 collection reconciliation
+
+Owner authorization [OWNER-AUTHORIZE-P5-S2-B2-OMISSION-R1-D09-1668-443](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7449879403) permits this append only after verifying the complete node inventory is unchanged from candidate `cbc84b00215f64b14e50c6d0a8d688d768ed5e5f`. That comparison was executed: the entry and R1 inventories are ordered-identical, all 1661 accepted-main identities remain present and the same seven P5 omission-regression identities are added.
+
+The current backend collection is **1668 collected**, of which **443** are the P3 suite. This is collection evidence, not a new Windows execution or acceptance. The D-09 guard, its assertions and pytest configuration are unchanged; owner Windows verification remains required. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.

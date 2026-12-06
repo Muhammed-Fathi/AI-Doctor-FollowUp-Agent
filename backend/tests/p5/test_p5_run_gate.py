@@ -1022,7 +1022,7 @@ def test_omission_capacity_api_produced_recovery_chains(
     import app.services.p5_run_gate as gate_module
     from app.api.v1.auth.dependencies import current_time
     from app.core.config import Settings, get_settings
-    from app.db.models import RunSelectedDocument, RunSourceOmission
+    from app.db.models import AuditEvent, RunSelectedDocument, RunSourceOmission
     from app.db.session import get_db_session
     from app.main import create_app
     from app.services.accounts import issue_session
@@ -1274,31 +1274,104 @@ def test_omission_capacity_api_produced_recovery_chains(
             )
             assert manifest.selection_fingerprint == manifest.compute_fingerprint()
             db.rollback()
-            # Same persisted run and exact old predicate; the test must not fabricate an old gate.
-            monkeypatch.setattr(gate_module, "MAX_GATE_OMISSIONS", 20)
-            if omission_count > 20:
-                with pytest.raises(ApiError, match="Run manifest is invalid") as err:
-                    evaluate_run_verification_gate(
+
+            # Snapshot the committed F0 selection and P3 ledger before either F1 path.
+            def persisted_sources():
+                run_row = db.execute(
+                    select(
+                        WorkflowRun.id,
+                        WorkflowRun.patient_id,
+                        WorkflowRun.doctor_id,
+                        WorkflowRun.status,
+                        WorkflowRun.idempotency_key,
+                    ).where(WorkflowRun.id == receipt.run_id)
+                ).one()
+                omission_rows = db.execute(
+                    select(
+                        RunSourceOmission.id,
+                        RunSourceOmission.document_id,
+                        RunSourceOmission.vi002_issue_id,
+                        RunSourceOmission.doctor_id,
+                        RunSourceOmission.source_sha256,
+                        RunSourceOmission.reason_code,
+                        RunSourceOmission.created_at,
+                    )
+                    .where(RunSourceOmission.workflow_run_id == receipt.run_id)
+                    .order_by(RunSourceOmission.document_id)
+                ).all()
+                return run_row, omission_rows
+
+            def issue_ledger():
+                return db.execute(
+                    select(
+                        VerificationIssue.id,
+                        VerificationIssue.document_id,
+                        VerificationIssue.issue_type,
+                        VerificationIssue.reason_code,
+                        VerificationIssue.fact_ids,
+                        VerificationIssue.blocking,
+                        VerificationIssue.message,
+                        VerificationIssue.state,
+                        VerificationIssue.created_at,
+                    )
+                    .where(VerificationIssue.id.in_(issue_by_doc.values()))
+                    .order_by(VerificationIssue.id)
+                ).all()
+
+            def gate_counts():
+                return (
+                    db.scalar(
+                        select(func.count())
+                        .select_from(RunGateEvaluation)
+                        .where(RunGateEvaluation.workflow_run_id == receipt.run_id)
+                    ),
+                    db.scalar(select(func.count()).select_from(RunGateBlocker)),
+                    db.scalar(
+                        select(func.count())
+                        .select_from(AuditEvent)
+                        .where(
+                            AuditEvent.workflow_run_id == receipt.run_id,
+                            AuditEvent.event_type == "workflow.gate.evaluated",
+                        )
+                    ),
+                )
+
+            sources_before = persisted_sources()
+            issues_before = issue_ledger()
+            assert len(issues_before) == omission_count
+            assert gate_counts() == (0, 0, 0)
+            db.rollback()
+            # Only the historical predicate is patched; the corrected path below
+            # must exercise the actual production constant after context exit.
+            assert gate_module.MAX_GATE_OMISSIONS == 28
+            with monkeypatch.context() as old_limit:
+                old_limit.setattr(gate_module, "MAX_GATE_OMISSIONS", 20)
+                if omission_count > 20:
+                    with pytest.raises(ApiError, match="Run manifest is invalid") as err:
+                        evaluate_run_verification_gate(
+                            db,
+                            principal=principal,
+                            run_id=receipt.run_id,
+                            validation_clock=CLOCK,
+                            upload_root=str(tmp_path / "uploads"),
+                        )
+                    assert err.value.status_code == 409
+                    assert err.value.code == ErrorCode.VALIDATION
+                    assert not db.in_transaction()
+                    assert gate_counts() == (0, 0, 0)
+                    assert persisted_sources() == sources_before
+                    assert issue_ledger() == issues_before
+                    db.rollback()
+                else:
+                    before = evaluate_run_verification_gate(
                         db,
                         principal=principal,
                         run_id=receipt.run_id,
                         validation_clock=CLOCK,
                         upload_root=str(tmp_path / "uploads"),
                     )
-                assert err.value.status_code == 409
-                assert not db.in_transaction()
-                assert db.scalar(select(func.count()).select_from(RunGateEvaluation)) == 0
-                db.rollback()
-            else:
-                before = evaluate_run_verification_gate(
-                    db,
-                    principal=principal,
-                    run_id=receipt.run_id,
-                    validation_clock=CLOCK,
-                    upload_root=str(tmp_path / "uploads"),
-                )
-                assert isinstance(before, RunGateReceipt) and before.decision == "proceed"
-            monkeypatch.setattr(gate_module, "MAX_GATE_OMISSIONS", 28)
+                    assert isinstance(before, RunGateReceipt) and before.decision == "proceed"
+            assert gate_module.MAX_GATE_OMISSIONS == 28
             gate = evaluate_run_verification_gate(
                 db,
                 principal=principal,
@@ -1307,7 +1380,21 @@ def test_omission_capacity_api_produced_recovery_chains(
                 upload_root=str(tmp_path / "uploads"),
             )
             assert isinstance(gate, RunGateReceipt) and gate.decision == "proceed"
-            assert set(gate.historical_excluded_vi002_ids) == set(issue_by_doc.values())
+            assert gate.historical_excluded_vi002_ids == tuple(sorted(issue_by_doc.values()))
+            assert gate_counts() == (1, 0, 1)
+            persisted_gate = db.execute(
+                select(RunGateEvaluation).where(RunGateEvaluation.workflow_run_id == receipt.run_id)
+            ).scalar_one()
+            assert persisted_gate.decision == gate.decision
+            assert persisted_gate.gate_version == gate.gate_version
+            assert persisted_gate.input_fingerprint_sha256 == gate.input_fingerprint_sha256
+            assert tuple(json.loads(persisted_gate.historical_excluded_vi002_ids)) == (
+                gate.historical_excluded_vi002_ids
+            )
+            persisted_gate_id = persisted_gate.id
+            assert persisted_sources() == sources_before
+            assert issue_ledger() == issues_before
+            db.rollback()
             if omission_count <= 20:
                 assert (
                     gate.replayed
@@ -1324,6 +1411,9 @@ def test_omission_capacity_api_produced_recovery_chains(
                 upload_root=str(tmp_path / "uploads"),
             )
             assert replay.replayed and replace(replay, replayed=gate.replayed) == gate
+            assert gate_counts() == (1, 0, 1)
+            assert issue_ledger() == issues_before
+            db.rollback()
             evidence = build_run_evaluable_review_evidence(
                 db,
                 principal=principal,
@@ -1333,8 +1423,13 @@ def test_omission_capacity_api_produced_recovery_chains(
             )
             assert evidence.historical_excluded_vi002_ids == gate.historical_excluded_vi002_ids
             assert evidence.gate_input_fingerprint_sha256 == gate.input_fingerprint_sha256
+            assert evidence.gate_evaluation_id == persisted_gate_id
             assert not evidence.runtime_evaluable and not evidence.rules_executed
             assert not db.in_transaction()
+            assert gate_counts() == (1, 0, 1)
+            assert persisted_sources() == sources_before
+            assert issue_ledger() == issues_before
+            db.rollback()
             gate_ref = state.GateEvaluationRef.model_validate_json(json.dumps(asdict(gate)))
             assert gate_ref.gate_evaluation_id is None
             assert (
@@ -1359,7 +1454,6 @@ def test_omission_capacity_api_produced_recovery_chains(
                 # that is also selected. The insert tests the F1 count guard without
                 # disabling the immutable UPDATE/DELETE triggers.
                 from app.core.clock import format_utc
-                from app.db.models import AuditEvent
 
                 selected_doc = db.get(Document, selected[0])
                 gate_count = db.scalar(select(func.count()).select_from(RunGateEvaluation))

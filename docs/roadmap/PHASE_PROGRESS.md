@@ -2174,3 +2174,11 @@ Before executable changes, verified live [OWNER-AUTHORIZE-P5-S2-B2-OMISSION-ALIG
 ### 2026-12-06 — B2 omission alignment candidate; D-09 pairing pending
 
 F1 and S0 omission capacity is aligned to 28 in the owner-authorized candidate, with API-produced 0/19/20/21/28 positive witnesses, prior-predicate replay and first-F1 evidence, and 9-depth/29-lineage negative witnesses. Supplementary full P4/P5 passed; full backend under the isolated 3.11 venv has one failure, the unchanged D-09 handoff pairing. Actual collection is **1668 collected, of which 443 are P3**; a separate owner decision is required before changing the handoff. `B2_OMISSION_ALIGNMENT=CANDIDATE_REVIEW_REQUIRED`; projection refusal and P3 representability remain OPEN; P5 remains IN_REVIEW_NOT_ACCEPTED.
+
+### 2026-12-06 — B2 omission R1 and D-09 authorization
+
+Before changes, verified live owner decision [OWNER-AUTHORIZE-P5-S2-B2-OMISSION-R1-D09-1668-443](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7449879403). Entry HEAD `cbc84b00215f64b14e50c6d0a8d688d768ed5e5f`, tree `43e2a9c74af3f38a24df9081c61bba0889a606df`; owner authorizes only strengthening the existing omission test and, conditional on identical collection identities, append-only D-09 reconciliation to 1668 / 443. No production, guard, other test, dependency, version, migration, runtime or phase-acceptance change is authorized. General projection refusal and P3 representability remain open.
+
+### 2026-12-06 — B2 omission R1 tested; hosted and owner verification pending
+
+The existing API-chain test now exercises the unpatched production limit after a scoped old-limit comparison and checks exact persistence, replay, bridge and P3-ledger behavior. The complete entry and R1 node inventories matched; D-09 handoff was appended with the separately owner-authorized 1668 / 443 collection pairing. Supplementary full backend: 1664 passed, 4 skipped; final supported Python 3.12 hosted CI and owner Windows verification remain required. `B2_OMISSION_ALIGNMENT=CANDIDATE_REVIEW_REQUIRED`; general projection refusal and P3 representability remain OPEN; P5 IN_REVIEW_NOT_ACCEPTED.
