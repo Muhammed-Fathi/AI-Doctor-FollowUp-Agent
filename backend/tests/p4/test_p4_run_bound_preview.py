@@ -42,6 +42,18 @@ from app.services.p5_run_gate import evaluate_run_verification_gate
 from app.services.seed import seed_demo_data
 
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
+#: Live authentication clock injected into F0 (``F0-C``), distinct from the
+#: historical evaluation clock and inside the synthetic session window.
+AUTH_CLOCK = CLOCK + timedelta(minutes=10)
+
+
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a fixture read transaction before calling F0 (``F0-A``)."""
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
+
+
 RECORDED_AT = "2026-06-14T08:00:00Z"
 
 
@@ -163,15 +175,18 @@ def _start(
     *,
     clock: datetime = CLOCK,
 ) -> str:
+    document_id = document.id
+    _clean_boundary(db)
     receipt = create_run_foundation(
         db,
         principal=doctor,
         patient_id=patient_id,
-        document_ids=(document.id,),
+        document_ids=(document_id,),
         observation_ids=selected,
         omissions=(),
         client_request_id="rb1-preview-run",
         as_of_utc=clock,
+        auth_clock=lambda: AUTH_CLOCK,
     )
     db.commit()
     return receipt.run_id

@@ -2151,6 +2151,25 @@ class _Doc:
     facts: tuple[str, ...]
 
 
+#: Live authentication clock injected into F0 (``F0-C``). The historical B2
+#: fixtures evaluate at ``2026-11-14T12:00:00Z``; this present-day instant is
+#: inside the synthetic session window and never authenticates from ``as_of``.
+AUTH_CLOCK = datetime(2026, 11, 14, 12, 10, tzinfo=UTC)
+
+
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a fixture read transaction before calling F0 (``F0-A``).
+
+    F0 acquires SQLite's writer lock itself, so it refuses a session that
+    already holds a transaction (including a read-autobegin transaction from a
+    fixture ``SELECT``). Pending fixture writes are asserted absent, never
+    flushed; only a read transaction is ended here.
+    """
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
+
+
 def _seed_session(engine) -> Session:
     from app.services.seed import seed_demo_data
 
@@ -2384,16 +2403,19 @@ def test_r01_genuine_stored_run_projects_every_accepted_producer(engine, tmp_pat
         document = _add_verified_document(db, patient_id=patient.id, root=tmp_path, label="glucose")
         document_ids = (document.id,)
 
+        patient_id = patient.id
         with Session(engine) as session:
+            _clean_boundary(session)
             receipt = create_run_foundation(
                 session,
                 principal=doctor,
-                patient_id=patient.id,
+                patient_id=patient_id,
                 document_ids=document_ids,
                 observation_ids=(OBS_CURRENT,),
                 omissions=(),
                 client_request_id="p5-s0-integration",
                 as_of_utc=datetime(2026, 11, 14, 12, tzinfo=UTC),
+                auth_clock=lambda: AUTH_CLOCK,
             )
             session.commit()
         run_id = receipt.run_id
@@ -3806,15 +3828,19 @@ def test_b2_migrated_f0_f1_119_issue_witness(engine, tmp_path) -> None:
                 fact.normalized_value = "105"
                 fact.unit = "mg/dL"
         db.commit()
+        patient_id = patient.id
+        document_ids = tuple(doc.id for doc in docs)
+        _clean_boundary(db)
         started = create_run_foundation(
             db,
             principal=doctor,
-            patient_id=patient.id,
-            document_ids=tuple(doc.id for doc in docs),
+            patient_id=patient_id,
+            document_ids=document_ids,
             observation_ids=(),
             omissions=(),
             client_request_id="p5-b2-synthetic-start",
             as_of_utc=clock,
+            auth_clock=lambda: AUTH_CLOCK,
         )
         db.commit()
         # Scripted post-F0 source drift mirrors the B1 test fixture. No real OCR or
@@ -3975,15 +4001,18 @@ def test_b2_migrated_f1_message_multiplicity(engine, tmp_path) -> None:
         ).scalar_one()
         doctor = _doctor(db)
         doc = _add_verified_document(db, patient_id=patient.id, root=tmp_path, label="b2-message")
+        patient_id, document_id = patient.id, doc.id
+        _clean_boundary(db)
         started = create_run_foundation(
             db,
             principal=doctor,
-            patient_id=patient.id,
-            document_ids=(doc.id,),
+            patient_id=patient_id,
+            document_ids=(document_id,),
             observation_ids=(),
             omissions=(),
             client_request_id="b2-message-witness",
             as_of_utc=clock,
+            auth_clock=lambda: AUTH_CLOCK,
         )
         db.commit()
         facts = list(db.scalars(select(ExtractedFact).where(ExtractedFact.document_id == doc.id)))

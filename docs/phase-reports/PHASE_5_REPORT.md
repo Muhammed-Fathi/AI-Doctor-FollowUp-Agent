@@ -783,3 +783,330 @@ Before the continuation commit, exact byte-prefix and recursive Git tree compari
   - Additional schema-integrity obligations (`seed.py` conditional deletes, runtime `alembic_version` head pinning, 36-trigger completeness checks).
   - Migration `0009`, B3/B4/C/D, checkpoint compatibility, and preserved clinical-safety flags (`P4=CONDITIONALLY_ACCEPTED_SYNTHETIC`, `GOLD-EX-11=FAIL/NOT PROVEN`, `RB3-75..77=DEFERRED`, `DR-006=PROHIBITED`, `c1-prime=REJECTED`, `#14=OPEN`).
 - **Required disposition:** `P5_S2_B1=ACCEPTED_MERGED` | `P5_S2_B2_CAPACITY=ACCEPTED_MERGED` | `P5_S2_B5_CORE=OWNER_ACCEPTED_PENDING_INTEGRATION` | `F0_PREVENTIVE_FENCING=OPEN` | `P5=IN_REVIEW_NOT_ACCEPTED`. Stopped for independent Central Engineering review and owner-controlled merge. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-F0 preventive fencing candidate (2026-12-05)
+
+Implementation candidate for `OWNER-AUTHORIZE-P5-F0-PREVENTIVE-FENCING` ([PR #49 comment 7444191630](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7444191630), `Muhammed-Fathi`/`OWNER`, `2026-12-05T19:41:23Z`, recorded in `docs/roadmap/PHASE_PROGRESS.md` in commit `cc25c5984ef0a43ebb308c0a8857b02a4ba115d0` **before** implementation). Draft PR only; no merge, no self-approval, no runtime activation, no Phase 5 acceptance.
+
+- **Verified entry identity.** Immutable base `main` `c12446ee22fa5ce7419888732ad232388f820cbc` (tree `80d15c5ad013691ac6267bfe1f82631835cf0c62`), complete history (`448` commits, `is-shallow-repository=false` after `git fetch --unshallow`), clean worktree, accepted ancestry B1 (`0c9bb18f87e320f27b4ab9e4a39ac869a8dab2d5`, PR `#51`), B2 capacity (`4d2f4b2765c5bdd3afe3e3f6ec331fe5b16e2a81`, PR `#52`), B5-core/R1 (`c12446ee22fa5ce7419888732ad232388f820cbc`, PR `#53`). Execution branch `arena/ed4eb136-ai-doctor-followup-agent`; no previously merged Arena branch reused.
+- **Established defect confirmed in source at entry.** `create_run_foundation` performed its persisted authority/source reads before any SQLite writer lock, and its clean-session check (`db.new or db.dirty or db.deleted`) did **not** reject an existing transaction — including the read-autobegin transaction `pysqlite` creates for a plain `SELECT`. Both open-race witnesses were reproduced as-is before the change: the reset interleaving between F0 validation and persistence, and a session revocation committing before F0's first write, which produced a durable unauthorized `workflow_run`.
+- **F0 caller inventory reconfirmed from the exact starting tree (AST, `create_run_foundation` calls):** **`22` call sites across `10` files, `0` production callers**, with base line numbers `test_p4_rb3_migration_guards.py [202]`, `test_p4_rb3_review_persistence.py [232, 378, 1337, 2759]`, `test_p4_rb4_run_backed_gold.py [382]`, `test_p4_run_bound_preview.py [166]`, `test_p5_evidence_bridge.py [155]`, `test_p5_run_foundation.py [158, 317]`, `test_p5_run_gate.py [174, 620]`, `test_p5_s1_tools.py [279]`, `test_p5_s2_b5_reset.py [825, 1012, 1851, 1916, 1975, 2078]`, `test_p5_state.py [2388, 3809, 3978]`. After adaptation there are `24` test call sites across the same 10 files and still `0` production callers, because the two converted race witnesses now drive one extra sub-stage each (see below). No production caller was added or authorized.
+
+### Transaction and clock design (as implemented in `backend/app/services/p5_run_foundation.py`)
+
+- **F0-A clean transaction entry.** `_require_clean_entry` rejects pending `new`/`dirty`/`deleted` state, a nested transaction, and **any** `db.in_transaction()` — including a read-autobegin one — with the authorized neutral `400 E_VALIDATION`. It inspects in-memory session state only and runs before any database access, so a refusal never commits, rolls back, flushes or otherwise mutates caller-owned state.
+- **F0-B writer serialization.** `_acquire_writer_lock` issues a real `BEGIN IMMEDIATE` on the session's own connection before the first persisted read, then asserts the DBAPI connection reports `in_transaction is True`. A non-SQLite dialect, a driver transaction already open, or a configuration where the driver stays in autocommit is refused neutrally instead of degrading silently; SQLAlchemy's logical autobegin is explicitly not accepted as fencing. `db.expire_all()` under the lock drops stale identity-map state.
+- **F0-C two clocks.** New typed `AuthClockCallable` and `PRODUCTION_AUTH_CLOCK = app.core.clock.utc_now`. The callable is sampled **exactly once**, after lock acquisition and before the first authority read, and must return a timezone-aware `datetime` (naive/non-datetime/non-callable are neutral `400`s with no persistence). `as_of_utc` keeps its full historical evaluation meaning — persisted to `workflow_run.as_of_utc`/`started_at`/`updated_at`, recorded in the `workflow.run.started` audit event, and compared by idempotent replay.
+- **P4 inspector contract accounted for explicitly.** Source inspection of `inspect_offline_recovery_selection` confirms `as_of_utc` is used **only** for the stored session window (`parse_utc(created_at) <= clock < parse_utc(expires_at)`); lineage, omission and blocker evaluation never read it. F0 therefore passes the sampled live authentication instant into that inspector and keeps the historical clock for persistence/audit/idempotency. The inspector's source, behaviour and out-of-scope status are unchanged (no edit to `p4_recovery_selection_candidate.py`).
+- **F0-D live checks under the same lock.** `_authorize_locked` re-reads the stored session (belongs to principal, unrevoked, `created_at <= auth_clock < expires_at`), the stored user (exists, active, `doctor`), the principal's claimed authority, and the patient (exists, still assigned to that doctor, still `synthetic_fixture`) using `populate_existing`. No `last_used_at` write is introduced and no token or patient data is logged or echoed.
+- **F0-E atomic persistence and ownership.** The service still never commits on success; the caller's commit/rollback boundary is preserved. Every failure path after clean entry rolls back only the transaction F0 established, so no partial run/manifest/omission/audit row and no held lock survive. Receipt shape, `WORKFLOW_VERSION` `1.0.0`, `STATE_SCHEMA_VERSION` `1.0.0`, `demo-policy-1.1.0`, `map-1.0.0`, replay and conflict semantics are unchanged; no graph run and no gate evaluation were added.
+- **F0-F contention classification.** Only verified `SQLITE_BUSY`/`SQLITE_LOCKED` (`sqlite_errorcode & 0xFF in {5, 6}`, else a closed set of contention message prefixes) maps to `503 E_DATABASE_BUSY` with `Retry-After: 1`; other `OperationalError` instances propagate. B5 source is untouched and no shared helper was extracted.
+
+### Authorized caller adaptations (10 test files; all unrelated assertions preserved)
+
+Every adaptation is one of three deliberate, documented shapes — never a blind fixture commit: (a) a *committed* setup write followed by (b) an explicitly ended read transaction where a fixture genuinely needed one, and (c) a fresh session that never opened a transaction. Pinned primitives are read before the end of a transaction so no fixture autobegin can mask the state under test. `auth_clock=` was added with a synthetic instant distinct from `as_of_utc`.
+
+| File | Call sites | Adaptation |
+|---|---|---|
+| `backend/tests/p4/test_p4_rb3_migration_guards.py` | 1 | New `_clean_boundary` helper; ids pinned before `commit()`; read transaction ended explicitly. |
+| `backend/tests/p4/test_p4_rb3_review_persistence.py` | 4 | New `_clean_boundary`; explicit end of fixture read transactions; ids pinned inside `Session(engine)` sites. |
+| `backend/tests/p4/test_p4_rb4_run_backed_gold.py` | 1 | `_start` ends only the fixture session's seeded read transaction; `rb4-03` now commits its real `sync_issues` setup write before the expected refusal (nothing committed inside F0). |
+| `backend/tests/p4/test_p4_run_bound_preview.py` | 1 | New `_clean_boundary`; document id pinned before the call. |
+| `backend/tests/p5/test_p5_evidence_bridge.py` | 1 | New `_clean_boundary` before the call. |
+| `backend/tests/p5/test_p5_run_foundation.py` | 3 (2 base + 1 new harness) | New `_clean_boundary`; `_start` pins `patient.id`, ends the setup read transaction, injects `AUTH_CLOCK`. `test_dirty_session_fails_before_any_database_write` now names the pending-write refusal explicitly (400 `E_VALIDATION`) instead of depending on an incidental read-autobegin refusal, and additionally asserts the staged change is untouched. |
+| `backend/tests/p5/test_p5_run_gate.py` | 2 | New `_clean_boundary`; document ids pinned before the call. |
+| `backend/tests/p5/test_p5_s1_tools.py` | 1 | Ids pinned, `_clean_boundary` on the fresh `Session(engine)`. |
+| `backend/tests/p5/test_p5_s2_b5_reset.py` | 7 (6 base + 1 new sub-stage) | New `_clean_boundary`; `F0_AUTH_CLOCK` injected at every site; the two open-race witnesses converted (below). |
+| `backend/tests/p5/test_p5_state.py` | 3 | New `_clean_boundary`; module-level `AUTH_CLOCK`; ids pinned. |
+
+### Historical race evidence retained, and how the assertions changed
+
+Both prior witnesses remain documented and are now preventive-fencing regressions. Neither witness was deleted, and neither closure rests on a mock-only test: both use migrated `0008` SQLite files, independent real connections, real guarded resets and real session revocation.
+
+1. `test_f0_reset_race_investigation_distinguishes_unresolved_race_from_b5_guarantees[DELETE|WAL]` (identity preserved).
+   - *Historical record (unchanged):* F0 had no `BEGIN IMMEDIATE`; a sibling reset could commit in the read→insert gap; F0 then executed `INSERT INTO workflow_run` past the deleted doctor session and only the downstream FK on `run_selected_document.document_id` aborted with `IntegrityError`.
+   - *Changed assertions, and why:* the pre-insert hook now pauses **in front of F0's `BEGIN IMMEDIATE`** (one causal boundary replacing the old sleep-free pre-`INSERT` pause, which is no longer reachable because F0 acquires the lock first). Sub-stage (2a) commits the reset in that entry window and now asserts a neutral `403 E_FORBIDDEN`, `INSERT INTO workflow_run` **never attempted**, zero `workflow_run`/manifest/omission rows and a clean `PRAGMA foreign_key_check`. Sub-stage (2b) is new: a reset attempted while F0 *holds* the lock must return `503 E_DATABASE_BUSY` + `Retry-After: 1`, after which F0 completes normally and exactly one run exists. The retained (3) mid-insert `503` and (4) post-commit `409 E_DEMO_RESET_BLOCKED` windows are unchanged, as is the genuine empty-selection rejection (the deliberate `409` from the real recovery-selection inspector, not a fabricated run).
+2. `test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run` → **renamed** `test_f0_pre_insert_session_revocation_refuses_ghost_run` (the only changed test identity in this increment; the rename is required because the old name asserted an outcome that is now prevented).
+   - *Historical record (unchanged):* revoking the doctor session after F0's `SELECT`s but before its `INSERT` tripped no foreign key, so F0 durably committed an unauthorized `workflow_run`, which then blocked every later reset with `409`.
+   - *Changed assertions, and why:* the same revocation is committed while F0 is paused at the entry boundary; F0 must now raise the neutral `403 E_FORBIDDEN`, must not attempt or succeed any `workflow_run` insert, and must leave no run, manifest, omission or `workflow.run.started` audit row. The former "reset is now blocked with 409" assertion became a positive proof that the ghost run is gone: the subsequent guarded reset **succeeds** with the documented three synthetic cases and leaves zero runs.
+
+### Adversarial regression evidence (27 new test cases in `backend/tests/p5/test_p5_run_foundation.py`)
+
+Migrated `0008` databases, independent real connections, deterministic `threading.Event` synchronization and instrumented causal boundaries (no sleep-only scheduling). Files are exercised in both `DELETE` (rollback journal) and `WAL` journal modes.
+
+| # | Requirement | Witness |
+|---|---|---|
+| 1 | Reset commits before F0 acquires the lock: stale authority/source refused, no ghost persistence | race witness (2a), DELETE+WAL; `test_f0_session_expiry_during_writer_lock_acquisition_fails_closed` |
+| 2 | F0 holds the writer lock: competing reset cannot bypass it | race witness (2b), DELETE+WAL; `test_f0_hold_writer_lock_blocks_competing_writer_until_caller_commits`; `test_f0_fencing_and_clean_entry_hold_in_each_journal_mode[DELETE|WAL]` |
+| 3 | F0 commits first: subsequent B5 reset refuses persisted workflow history | race witness (4), unchanged |
+| 4 | Session revocation commits before F0 authority validation | `test_f0_pre_insert_session_revocation_refuses_ghost_run` |
+| 5 | Session expiry during writer-lock acquisition | `test_f0_session_expiry_during_writer_lock_acquisition_fails_closed` |
+| 6 | Session revoked / user disabled / role downgraded | `test_f0_live_authority_refusals_write_nothing[session_revoked|user_disabled|role_downgraded]` |
+| 7 | Patient reassignment / invalid source selection | `test_f0_patient_reassignment_and_invalid_source_are_refused`, `test_f0_unselected_or_foreign_source_is_refused_without_writes`, `test_f0_rejects_non_synthetic_patient` |
+| 8 | Historical evaluation clock cannot extend session validity | `test_f0_historical_clock_cannot_extend_session_validity`, `test_f0_authentication_clock_bounds_the_session_window[before-session-created|at-session-expiry]` |
+| 9 | Clock sampled only after writer-lock acquisition | `test_f0_samples_auth_clock_once_after_writer_lock_and_before_authority` (ordered lock→clock, exactly one sample) |
+| 10 | Lock acquisition failure does not sample the clock | `test_f0_lock_contention_returns_503_without_sampling_the_clock` |
+| 11 | Pre-existing clean read transaction refusal | `test_f0_refuses_preexisting_read_transaction_without_touching_it`, `test_f0_fencing_and_clean_entry_hold_in_each_journal_mode` |
+| 12 | Caller-owned pending writes and transaction state untouched | `test_f0_refuses_pending_writes_and_keeps_caller_state_intact`, `test_dirty_session_fails_before_any_database_write` |
+| 13 | Invalid input and replay conflict behaviour | `test_f0_replay_conflict_and_invalid_input_keep_existing_semantics`, `test_f0_rejects_invalid_auth_clock_without_partial_persistence`, `test_f0_rejects_non_callable_auth_clock` |
+| 14 | Exact successful caller-owned commit and rollback behaviour | `test_f0_successful_return_leaves_commit_and_rollback_to_the_caller` |
+| 15 | Unexpected mid-persistence failure leaves no partial run/audit state | `test_f0_mid_persistence_failure_leaves_no_partial_state` |
+| 16 | No stale identity-map authority acceptance | `test_f0_stale_identity_map_authority_is_not_accepted` |
+| 17 | Real SQLite contention vs non-contention error discrimination | `test_f0_lock_contention_returns_503_without_sampling_the_clock`, `test_f0_non_contention_operational_errors_are_not_masked` (missing table propagates, never `503`) |
+| 18 | B1 typed overflow / B2 119-issue witnesses remain valid | untouched; `test_p5_run_gate.py` + `test_p5_state.py` = `223 passed` |
+
+Additional entry guarantee: `test_f0_clean_entry_rejects_unsupported_connection_ownership` covers a nested/child transaction arrangement.
+
+### Measured verification (local supplementary Linux CPython `3.11.2` / SQLite `3.40.1`; no Windows or hosted execution claimed)
+
+Python `3.12` was **not available** in this sandbox (`requires-python >=3.12,<3.13`); all figures below are supplementary CPython `3.11.2` with the repository's hash-locked dev requirements installed unmodified. Nothing was simulated.
+
+- **Collection (before → after, `pytest --collect-only -q`):** whole backend **`1606` → `1633`**; `other 134`, `p2 284`, `p3 443`, `p4 379`, `p5 366 → 393`.
+- **Complete node-ID inventory diff:** `1605` shared, `0` missing except the one authorized rename, `28` added — `27` new cases in `test_p5_run_foundation.py` plus the renamed revocation witness. Changed identity: `test_p5_s2_b5_reset.py::test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run` → `::test_f0_pre_insert_session_revocation_refuses_ghost_run`. No other test identity changed.
+- **Focused F0:** `45 passed` (`test_p5_run_foundation.py`; 18 base + 27 new). Converted race witnesses: `3 passed` (`[DELETE]`, `[WAL]`, revocation).
+- **Complete B5 regression:** `54 passed` (`test_p5_s2_b5_reset.py`). **B1/B2 regression:** `223 passed` (`test_p5_run_gate.py` + `test_p5_state.py`).
+- **P4 caller regression:** `379 passed` (`backend/tests/p4`). **Full P5:** `393 passed`. **Full P2:** `284 passed`. **Full P3:** `442 passed, 1 failed` — the sole failure is the D-09 pairing guard.
+- **Full backend regression:** **`1632 passed, 1 failed in 273.95s`** (`0 errors, 0 skipped`). The single failure is the unmodified D-09 guard `backend/tests/p3/test_windows_ocr_acceptance.py:2196::test_handoff_test_count_matches_the_suite_it_describes` (`AssertionError: assert '**1633 collected**' in ...`): `docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md` still pairs `**1606 collected**, of which **443** are the P3 suite`, and P3 remains `443`.
+- **D-09 handling (no waiver taken):** `PHASE_3_WINDOWS_ACCEPTANCE.md` and the guard were **not** modified, and `addopts` was not globally overridden in any way that changes the guard's nested collection output format. The required pairing for separate owner authorization is **`**1633 collected**, of which **443** are the P3 suite`**, plus the unchanged per-file P3 table.
+- **Ruff:** `ruff check .` → `All checks passed!`; `ruff format --check .` → `152 files already formatted`.
+- **Alembic smoke (disposable `/tmp` database):** `upgrade head` → `downgrade base` → `upgrade head` all `exit 0`; `check_alembic_smoke.py` → `PASS (state head, 0008_p4_rb3_review_persistence, 24 tables)`.
+- **OpenAPI / YAML / scanner:** `check_openapi.py` → `PASS (17 paths / 18 operations, 43 schemas)`; `openapi.phase0.yaml` → `3.1.0`, `30` paths; `scan_repository.py` → `PASS (307 tracked files)`.
+
+### Boundaries preserved
+
+No change to B5 executable source, migrations, dependencies, CI workflows, public HTTP routes, `PHASE_3_WINDOWS_ACCEPTANCE.md`, the D-09 guard, the recovery-selection inspector, other production code or `frontend/**`. Not implemented here: remaining B2 projection refusal, omission/P3 representability, B3/B4/C/D persistence and audit, migration `0009`, checkpoint promotion or graph runtime, additional B5 schema-integrity work, S3+. Clinical-safety flags preserved: `GOLD-EX-11=FAIL/NOT PROVEN`, `P4=CONDITIONALLY_ACCEPTED_SYNTHETIC`, `RB3-75..77=DEFERRED`, `DR-006=PROHIBITED`, `c1-prime=REJECTED`, issue `#14=OPEN`. No agent merge, self-approval, draft removal or force-push.
+
+- **Required disposition:** `P5_S2_B1=ACCEPTED_MERGED` | `P5_S2_B2_CAPACITY=ACCEPTED_MERGED` | `P5_S2_B5_CORE=ACCEPTED_MERGED` | `F0_PREVENTIVE_FENCING=CANDIDATE_REVIEW_REQUIRED` | `P5=IN_REVIEW_NOT_ACCEPTED`. Stopped for independent Central Engineering review. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+### Hosted CI evidence for this candidate (recorded as observed)
+
+- Push CI run [47565653276](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47565653276) on `42d7a9f092118816fa1496129d3a89f5ac72aa66`: **`failure`** — backend job `145816708476` (Python `3.12`) failed at step **"Backend tests"**; frontend job `145816708321` (Node `22`) `success`.
+- Pull-request CI run [47565678070](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47565678070) on the same `head_sha` `42d7a9f092118816fa1496129d3a89f5ac72aa66`: **`failure`** — backend job `145816784996` failed at step **"Backend tests"**, earlier job steps `Ruff lint` and `Ruff format check` both `success`; frontend job `145816785092` `success`.
+- **Honest limitation:** the per-job raw log archive is fetched from `results-receiver.actions.githubusercontent.com`, which is outside this sandbox's egress allowlist, so the exact failing node ID in the hosted run was **not** verifiable here and is **not** asserted. What is verified from the API is only the failing step/annotation (`Process completed with exit code 1.` at the pytest step) plus the green lint/format steps.
+- **Expected cause, for reviewer confirmation against the hosted log:** the D-09 collection-pairing guard recorded above. That guard derives its expectation from pytest collection, not from the interpreter, so it fails identically under Python `3.12` for `1633` vs the frozen `1606` handoff. This remains the separately authorized D-09 blocker; no handoff or guard edit was made to make CI green.
+- **Not claimed:** no Python `3.12` local execution, no Windows execution, and no hosted per-test counts inferred from a quiet log.
+
+### Hosted CI evidence for the documentation-continuation HEAD (recorded as observed)
+
+- Push run [47566367032](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47566367032) on `15fd313f5435de35f42f7edee426a5590c6ffb35`: **`failure`** — backend job `145818919189` failed at "Backend tests" (`Ruff lint` and `Ruff format check` `success`; Alembic smoke, OpenAPI and scan steps `skipped` after the failure); frontend job `145818918902` (Node `22`) `success`.
+- Pull-request run [47566372692](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47566372692) on the same `head_sha`: **`failure`** — backend job `145818935099` failed at "Backend tests"; frontend job `145818934910` `success`.
+- Same honest limitation as above: raw per-job logs sit outside this sandbox's egress allowlist, so the failing node ID is not verified from the hosted log. The executable/test trees of `15fd313f` are identical to `42d7a9f0` (this commit appends documentation only), so the expected cause is unchanged: the separately authorized D-09 collection-pairing guard over `1633` collected vs the frozen `1606` handoff.
+- **Final candidate HEAD `2655502b2b6b6c9c2ec6034532b78ccc126a5628` (tree `48b39e06130156bf8759cb2127d04645e8c22862`):** push run [47566951190](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47566951190) `failure` (backend job `145820754286` failed at "Backend tests", frontend job `145820753942` `success`) and pull-request run [47566956486](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/actions/runs/47566956486) `failure` (backend job `145820772683` failed at "Backend tests", frontend job `145820772369` `success`). This HEAD appends documentation only; its `backend/**` tree is byte-identical to `42d7a9f0`, so the expected single cause remains the separately authorized D-09 collection-pairing guard.
+
+## P5-F0 preventive fencing R1 — correction round (not acceptance)
+
+Owner authorization `OWNER-AUTHORIZE-P5-F0-PREVENTIVE-FENCING-R1` ([PR #54 comment 7445233766](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/54#issuecomment-7445233766)) accepted the candidate as a substantial improvement while withholding technical closure. Entry was HEAD `a3e8c44882793f58dde5869695c69ebd8a98422f` (tree `4fdfc471811fba7c6cdf3c4ef21b249eaf527a93`) with accepted `main` `c12446ee22fa5ce7419888732ad232388f820cbc` as an ancestor; the authorization was appended to `docs/roadmap/PHASE_PROGRESS.md` in commit `2e3e17d` **before** implementation, and the owner authorized exactly six paths (three source/test files and three append-only documents).
+
+### F01 — the ownership checks were in the wrong place
+
+The candidate checked ownership from `_acquire_writer_lock`, i.e. **after** `db.connection()`. That ordering is itself the defect, and it was reproduced before being fixed: a caller-owned `Connection` with a live transaction (`engine.connect()` + `BEGIN IMMEDIATE` + an uncommitted `audit_event` sentinel) wrapped in `Session(bind=external)` reports `in_transaction() == False`, so it passed the clean-session gate. The first `db.connection()` then *joined* the caller's transaction, and F0's failure `db.rollback()` destroyed the caller's uncommitted row and released the caller's write lock.
+
+Resolution: `_require_supported_ownership(db)` now runs first and consults only `get_bind()`, which resolves the bind without adopting anything. An externally owned `Connection` (or a custom connection provider) is refused with the neutral `400 E_VALIDATION` clean-session error. Regressions assert, across all four SQLAlchemy join policies — `conditional_savepoint` (default), `rollback_only`, `control_fully`, `create_savepoint` — that the refusal does not join (`session.in_transaction() is False`), does not commit or roll back (`ext.connection.dbapi_connection.in_transaction is True`, sentinel count unchanged), does not release the external write lock (a competitor with `timeout=0.05` still fails, and `_is_sqlite_lock_contention` confirms genuine contention), never flushes caller state, and never samples the authentication clock. The caller then commits its own work successfully, and F0 still wrote no `workflow_run`.
+
+### F02 — a narrow, measured supported configuration
+
+The initial DBAPI `in_transaction` probe did not prove that later ORM statements use the same connection, so the supported arrangement is now defined and enforced: one plain SQLite `Engine` bound for the session and for **every** mapped class F0 touches (`get_bind(mapper=inspect(Model))`, no private `Session` state), no commit-on-return pool, autobegin enabled, and legacy driver transaction control.
+
+Driver modes were measured, not assumed: `isolation_level=None`, `isolation_level="AUTOCOMMIT"` and `isolation_level="SERIALIZABLE"` all accept an explicit `BEGIN IMMEDIATE`, report `in_transaction` truthfully, and are ended by `Session.commit()`, so they are **supported** and are exercised end-to-end (caller-owned commit; caller-owned rollback discarding F0's uncommitted run; exact idempotent replay; F0-owned rollback on a rejected selection leaving the committed run intact). Only `autocommit` modes that leave the transaction outside this contract are refused. Python 3.12's `sqlite3.Connection.autocommit` is guarded capability-wise, so the check is meaningful on 3.12 without claiming that any 3.11 experiment reproduced 3.12 behaviour — this Linux sandbox has only CPython 3.11.2, CI runs 3.12, and no 3.12 runtime was executed here. Separately refused: multi-bind routing, per-mapper routing, a `Connection`-bound session, and `pool_reset_on_return="commit"`.
+
+### F03 — restored historical identity
+
+`test_f0_unfenced_pre_insert_session_revocation_commits_ghost_run` is restored. The candidate's rename to `..._refuses_ghost_run` violated the preservation requirement; the historical name records the demonstrated defect, so it stays and the body carries the corrected preventive assertions with the identical interleaving. Both race witnesses remain intact and unweakened.
+
+### Verification actually executed (Linux, CPython 3.11.2, SQLAlchemy 2.1.8)
+
+- `pytest backend/tests/p5/test_p5_run_foundation.py` → **57 passed**; `test_p5_s2_b5_reset.py` → **54 passed**; `backend/tests/p5` → **405 passed**.
+- Full backend: **1644 passed, 1 failed** — the only failure is P3's self-referential handoff integrity test, which quotes the collection number baked into `docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md`.
+- Collection measured against accepted `main` `c12446e`: **1606 → 1645**, additive only (**39 added, 0 removed, 0 renamed**), P3 unchanged at **443**. Breakdown now P2 284, P3 443, P4 379, P5 405, other 134.
+- Alembic upgrade to head `0008` → 24 tables. `scripts/python/check_openapi.py` PASS (17 paths / 18 operations / 43 schemas). `scripts/python/scan_repository.py` PASS (307 tracked files). `ruff check backend/` and `ruff format --check backend/` clean (147 files).
+
+### Outstanding owner decision
+
+The D-09 handoff asserts a *paired* current collection note, and the R1 authorization explicitly forbids overriding pytest options to satisfy it. This round must not edit `PHASE_3_WINDOWS_ACCEPTANCE.md`, so the handoff still says `1606 collected / 443 P3` while the tree now collects **1645 / 443**. The new pairing — **1645 collected, of which 443 are the P3 suite** — is reported here for separate owner authorization rather than silently written into the Windows handoff. Until then that single D-09 test is expected to fail, exactly as it did for every predecessor HEAD.
+
+**Boundary unchanged:** zero production HTTP callers, no graph execution, no runtime policy activation, no `workflow_run.status` transition, no migration `0009`, no new error codes, no change to B5, the session factory, the D-09 guard or CI. P5 remains `IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=R1_REVIEW_REQUIRED`. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-F0 preventive fencing R2 — transitive ownership and rollback-evidence correction (not acceptance)
+
+Owner authorization `OWNER-AUTHORIZE-P5-F0-PREVENTIVE-FENCING-R2` ([PR #54 comment 7447562843](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/54#issuecomment-7447562843), `2026-12-05T23:25:30Z`) was verified live and appended to `PHASE_PROGRESS.md` in `18e4d6c` **before** implementation. Entry was HEAD `3478a4786d80793c41d2b48c34fac4f6e385f42e` (tree `115ec4b18ca2ed0c0b3e1a9775047455e9772eef`) with accepted `main` `c12446ee22fa5ce7419888732ad232388f820cbc` an ancestor, local HEAD equal to the remote branch tip, a clean tracked worktree and complete history.
+
+**Entry-environment disclosure.** The agent sandbox was re-provisioned between rounds: it arrived as a *shallow* clone parked on `main` at `c12446e`, carrying the R1 content only as uncommitted worktree changes, with no remote-tracking ref for the assigned branch. Recovery was non-destructive and disclosed here: `git fetch` of the assigned branch, `git update-ref` of the local branch to the fetched remote tip `3478a47`, then `git fetch --unshallow` (456 commits). No history was rewritten, no `git clean` was run, no commit was lost — the sandbox worktree was byte-identical to `3478a47`, and a diff was preserved at `/tmp/recovery_r2/sandbox_parent_worktree.diff` before any movement. No force-push, no new PR. Python dependencies from the locked dev requirement set were reinstalled after the re-provision.
+
+### R2-F01 — the inventory did not follow the call graph
+
+R1 declared ten mapped classes from F0's own imports. The real chain reaches three more: `create_run_foundation` -> `inspect_offline_recovery_selection` -> `inspect_selected_document_verification` -> `_decision_matches` reads **`ExtractedFact`** and **`FactVerification`**, and `create_run_foundation` -> `append_audit_event` SELECTs and flushes **`AuditEvent`**.
+
+This was **actually exercised at the entry HEAD**, not asserted from inspection. With `sessionmaker(bind=main_engine, binds={AuditEvent: foreign_engine})` the entry gate **accepted the session**, `create_run_foundation` **succeeded**, and the result was:
+
+| location | `workflow_run` rows | `workflow.run.started` audit rows |
+| --- | --- | --- |
+| main engine | 1 | 0 |
+| foreign engine | 0 | 1 |
+
+The run and its audit event were not in the same transaction at all — F0-E's atomicity claim was false under a supported-looking `Session`. `ExtractedFact` and `FactVerification` bindings were accepted identically. After the correction the *same* arrangement is refused with `400 E_VALIDATION` before adoption: 0 runs and 0 audit rows on **both** engines.
+
+Correction: the inventory now holds all 13 reachable classes; the gate verifies both `get_bind(mapper=inspect(model))` (ORM queries and flush persisters) and `get_bind(clause=model.__table__)` (Core statements); a guard test re-derives the inventory by walking `app.services` imports from `p5_run_foundation.py` so it cannot silently narrow again; and a successful-path test proves one physical DBAPI connection carried every statement while the standard repository Session persisted run, selected sources and the audit row atomically.
+
+Supported boundary stated explicitly: only a trusted internal `Session`'s *configured binding arrangement* is proven single-connection. Monkey-patched `get_bind`/`connection`, engine or connection `event` hooks, custom `Session` subclasses or connection providers are outside the contract; no such configuration comes from the unmodified repository factory.
+
+### R2-F02 — the rollback evidence was pre-lock, not post-lock
+
+R1's `_caller_with_invalid_request` passed duplicate document ids. `_canonical_ids` rejects those **before** `BEGIN IMMEDIATE`, so it proved pre-lock validation only. The coverage is kept and its docstring corrected. Two genuine post-lock witnesses were added:
+
+1. `test_f0_post_lock_refusal_rolls_back_only_its_own_transaction` — for each supported driver configuration, an independent connection revokes the stored session while F0 waits at `BEGIN IMMEDIATE`; the case asserts the lock was actually taken, the authentication clock was sampled exactly once *after* it, the `403` occurred after it, F0's own transaction was rolled back, only the previously committed run survived, the writer lock was released, and a competing writer with a 0.05 s busy timeout proceeded.
+2. `test_f0_mid_persistence_failure_after_lock_leaves_no_partial_state` — failure injected on the audit SELECT after the run and manifest rows were already flushed, proving the whole F0 transaction unwinds with real rows pending and nothing partial survives.
+
+### R2-F03 — Python 3.12 capability evidence, honestly bounded
+
+`sqlite3.Connection.autocommit` is distinct from SQLAlchemy's `isolation_level="AUTOCOMMIT"` (which remains supported and measured). Capability-gated cases cover legacy control (supported) and `autocommit=True`/`False` (refused before adoption, authority read, write or clock sample; a caller-owned transaction survives). **This sandbox is CPython 3.11.2 and no Python 3.12 runtime could be obtained** (`uv` downloads and the apt mirror are outside the egress allowlist), so those four cases **skip with explicit reasons** rather than claiming execution. The guard's logic was separately validated here against a `sqlite3.Connection` subclass shim exposing the 3.12 attribute: legacy mode accepted, modes 0 and 1 refused. Hosted Python 3.12 (3.12.16) and owner Windows 3.12 execution remain the authority for version-specific behaviour.
+
+### Verification actually executed (Linux, CPython 3.11.2, SQLAlchemy 2.1.8, pytest 9.2.0)
+
+| command | result |
+| --- | --- |
+| `pytest backend/tests/p5/test_p5_run_foundation.py -q` | **69 passed, 4 skipped** |
+| `pytest backend/tests/p5 -q` | **417 passed, 4 skipped** |
+| `pytest backend/tests/p2 -q` | **284 passed** |
+| `pytest backend/tests/p4 -q` | **379 passed** |
+| `pytest backend/tests/p5/test_p5_s2_b5_reset.py -q` | **54 passed** |
+| `pytest backend/tests -q` | **1656 passed, 4 skipped, 1 failed** — P3 handoff count test only |
+| `ruff check backend/` | clean |
+| `ruff format --check backend/` | 147 files already formatted |
+| alembic upgrade → downgrade `0007` → upgrade | 24 → 21 → 24 tables, head `0008_p4_rb3_review_persistence` |
+| `python3 scripts/python/check_openapi.py` | PASS (17 paths / 18 operations / 43 schemas) |
+| `python3 scripts/python/scan_repository.py` | PASS (307 tracked files) |
+
+The four skips are the Python 3.12 `sqlite3.Connection.autocommit` cases described above.
+
+### Collection (measured, not estimated)
+
+Accepted `main` `c12446e` **1606** → R1 `3478a47` **1645** → R2 **1661**. Against accepted `main`: **55 added, 0 removed, 0 renamed**. Against R1 entry: **16 added, 0 removed**. P3 unchanged at **443**. Breakdown now P2 284 · P3 443 · P4 379 · P5 421 · other 134.
+
+### Outstanding owner decision
+
+The D-09 handoff asserts a paired current collection note and still says `1606 collected / 443 P3`, while the tree now collects **1661 / 443**. The R2 authorization forbids editing `PHASE_3_WINDOWS_ACCEPTANCE.md` and forbids overriding pytest options, so the pairing — **1661 collected, of which 443 are the P3 suite** — is reported here for separate owner authorization. That single D-09 test is therefore expected to fail, as it did for every predecessor HEAD; it is a documentation-authorization gap, not a regression in this round.
+
+**Boundary unchanged:** zero production HTTP callers, no graph execution, no runtime policy activation, no `workflow_run.status` transition, no migration `0009`, no new error codes, no change to the P4 inspectors, audit service, session factory, B5, D-09 guard, handoff or CI. P5 remains `IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=R2_REVIEW_REQUIRED`. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-F0 R3 — test-fixture correction and D-09 collection pairing (final owner verification pending)
+
+Owner authorization `OWNER-AUTHORIZE-P5-F0-R3-AND-D09-1661-443` ([PR #54 comment 7448060688](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/54#issuecomment-7448060688), `2026-12-06T00:04:29Z`) was verified live and appended to `PHASE_PROGRESS.md` in `479de4c` **before** implementation. Entry was the required HEAD `2923ade910dae1fcd8e9cb684d41a43a0721ce78` (tree `99ff8fffb1424bbd8e84e47ed072f96ee98cf260`); accepted `main` `c12446ee22fa5ce7419888732ad232388f820cbc` is an ancestor; local HEAD equalled the remote tip; the tracked worktree was clean; history is complete (459 commits, not shallow). No re-provisioning occurred this round.
+
+### Correction of the R2 hosted-failure record
+
+The R2 phase-report section states that the hosted backend job failed only on D-09. **That was wrong and is corrected here.** Central Engineering retrieved both raw hosted logs and found **four** failed identities under Python 3.12.16:
+
+- push run `47583632537` / backend job `145873537907` (`APP_GIT_SHA` `2923ade`);
+- PR run `47583636335` / backend job `145873549137` (test-merge `788a12ffeda8938efac8d4c73eb1472ff76605c7`).
+
+The four are `test_handoff_test_count_matches_the_suite_it_describes` plus three capability cases — `test_f0_refuses_explicit_sqlite3_autocommit_modes[autocommit-true]`, `[autocommit-false]` and `test_f0_refused_autocommit_mode_does_not_adopt_a_caller_transaction` — all raising `ValueError: autocommit must be True, False, or sqlite3.LEGACY_TRANSACTION_CONTROL`.
+
+### R3-F01 — the capability fixture was genuinely invalid
+
+The R2 helper declared `mode: int` and the call sites passed `int(mode)` / `int(False)`. The native CPython 3.12 setter accepts only the `True`/`False` singletons or `sqlite3.LEGACY_TRANSACTION_CONTROL`; integers `0` and `1` are rejected. The local environment is CPython 3.11.2, where the attribute does not exist, so the cases skipped and the defect was invisible; an earlier permissive shim accepted the integers and therefore did not model the native setter contract. Both facts are disclosed rather than papered over.
+
+Correction (test fixture only): the helper takes `mode: bool | int` and receives the real sentinels; the `int()` conversions are gone; each case asserts the configured native property by **identity**, not truthiness. `PRAGMA foreign_keys` is now opt-in (`enforce_foreign_keys=False` by default) instead of being issued unconditionally at connect time. It is enabled and *asserted to have applied* only for the supported legacy case, which really persists rows. For the explicit autocommit modes it is deliberately off: in PEP 249 mode the driver begins transactions on its own schedule, so a connect-time pragma is not guaranteed to take effect, and those cases write nothing anyway because F0 refuses before any statement. No assertion was weakened, no test was renamed or deleted, and the four original capability-test identities are unchanged.
+
+The caller-transaction case now also proves caller ownership explicitly: the sentinel is uncommitted and invisible to an outsider, the Session owns no transaction of its own, the clock is never sampled, and the caller then rolls its sentinel back itself and commits a fresh one itself, with no F0 run or audit row anywhere.
+
+### R3-F02 — D-09 collection pairing
+
+The owner authorized the already-measured pairing **conditional on the collection and complete node-ID inventory being unchanged**. Both were measured before the handoff was touched:
+
+- complete collected node-ID list at the candidate is **byte-identical** to entry `2923ade` (1661 = 1661; no additions, removals or renames);
+- per-suite breakdown matches the authorization exactly — P2 284, P3 443, P4 379, P5 421, other 134;
+- all **1606** accepted-`main` identities remain present, and all **55** candidate-added identities are preserved.
+
+`docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md` then received an append-only section containing the guard-compatible token `**1661 collected**, of which **443** are the P3 suite`. Verified mechanically: the pre-existing file is an exact **byte prefix** of the new file (93 889 original bytes, 2 152 appended, zero prior bytes altered). The D-09 guard, `pytest` `addopts` and every other file were untouched.
+
+### Verification actually executed (Linux, CPython 3.11.2, SQLAlchemy 2.1.8, pytest 9.2.0)
+
+| command | result |
+| --- | --- |
+| `pytest backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes` (normal repository config) | **passed** |
+| `pytest backend/tests/p3/test_windows_ocr_acceptance.py` | **111 passed** |
+| `pytest backend/tests/p5/test_p5_run_foundation.py` | **69 passed, 4 skipped** |
+| `pytest backend/tests/p5` | **417 passed, 4 skipped** |
+| `pytest backend/tests/p5/test_p5_s2_b5_reset.py` | **54 passed** |
+| `pytest backend/tests/p2` | **284 passed** |
+| `pytest backend/tests/p4` | **379 passed** |
+| `pytest backend/tests` | **1657 passed, 4 skipped, 0 failed** |
+| `ruff check backend/` | clean |
+| `ruff format --check backend/` | 147 files already formatted |
+| alembic upgrade → downgrade `0007` → upgrade | 24 → 21 → 24 tables, head `0008_p4_rb3_review_persistence` |
+| `python3 scripts/python/check_openapi.py` | PASS (17 paths / 18 operations / 43 schemas) |
+| `python3 scripts/python/scan_repository.py` | PASS (307 tracked files) |
+
+The full-backend figure matches the review's stated expectation exactly: **1657 passed, 4 capability skips, 0 failed**.
+
+### Remaining limitation, stated plainly
+
+The four skipped cases are the native `sqlite3.Connection.autocommit` capabilities, which do not exist on this interpreter. **No Python 3.12 runtime could be obtained in this sandbox** (`uv` downloads and the apt mirror are outside the egress allowlist), so this round provides **no local 3.12 execution evidence**. The corrected fixture's values were validated against a faithful model of the CPython 3.12 setter contract (legacy/`True`/`False` accepted; `0`/`1` rejected), but a model is not native evidence. Authority for native behaviour remains the exact-head hosted Python 3.12.16 CI and owner Windows Python 3.12. Because the prior hosted run proved exactly this contract, the corrected candidate is expected to execute those identities without skips — that is an expectation, not an executed result.
+
+**Boundary unchanged:** no production-source change, no test deletion/renaming/weakening, no artificial skip, no migration, no dependency or CI change, no public HTTP route, no runtime activation. P4 inspectors, the audit service, B5, the session factory, migrations, dependencies, CI and the D-09 guard are byte-identical to entry. P5 remains `IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=FINAL_OWNER_VERIFICATION_REQUIRED`. Unresolved B2 projection-refusal, omission/P3 representability, schema-integrity, B3/B4, C/D, migration `0009` and runtime obligations all remain. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-F0 preventive fencing — FINAL OWNER ACCEPTANCE RECORD
+
+**Disposition: `F0_PREVENTIVE_FENCING=OWNER_ACCEPTED_PENDING_INTEGRATION`. `P5=IN_REVIEW_NOT_ACCEPTED`.** Owner-controlled merge only.
+
+Owner acceptance `OWNER-ACCEPT-P5-F0-PREVENTIVE-FENCING` ([PR #54 comment 7448649705](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/54#issuecomment-7448649705), `2026-12-06T00:47:27Z`) accepts the bounded F0 preventive fencing implementation together with R1, R2, R3 and the D-09 collection correction, and authorizes this append-only record. Recorded in `docs/roadmap/PHASE_PROGRESS.md` before this append.
+
+**Accepted tested revision:** HEAD `a763c4c45fbc779332fa7d345d516489bba11afb`, tree `76013d6dbde2db07a76bf9c6e578b61eb8013115`; accepted `main` `c12446ee22fa5ce7419888732ad232388f820cbc` an ancestor. This continuation is documentation-only: no executable, test, fixture, dependency, migration, guard, CI, handoff or runtime change.
+
+### Owner Windows verification
+
+Executed by the owner; recorded here as owner/Central-Engineering evidence. The four supporting console-capture files were reviewed by Central Engineering and were **not** furnished to this agent session, so none of the figures below are this agent's own execution.
+
+| item | measured |
+| --- | --- |
+| runtime | Windows 10.0.22621.0 · PowerShell 5.1.22621.4249 · Python 3.12.9 · SQLite 3.45.3 · Node v24.15.0 |
+| whole-backend collection | **1661** tests collected in 4.44 s |
+| P3 collection | **443** tests collected in 0.25 s |
+| dedicated native `sqlite3` capability regression | **4 passed, 69 deselected** in 5.25 s · `NATIVE_TEST_EXIT=0` |
+| full backend | **1657** successful progress markers · **4** skipped markers · **0** failed |
+| quality gate | **12 PASS / 0 FAIL / 1 optional SKIP** in 948.8 s · `QUALITY_GATE_EXIT=0` · `F0_WINDOWS_VERIFICATION=PASS` |
+| frontend | typecheck PASS · lint PASS · **13 passed** · production build PASS |
+| other gates | Ruff lint PASS · Ruff format 152 files · alembic upgrade/downgrade/upgrade PASS (head `0008`) · OpenAPI PASS (17/18/43) · scanner PASS (307 files) · wrapper self-test 14 checks · shutdown self-test 38 checks · pip check PASS |
+| identities | exact HEAD/tree and clean tracked worktree verified before **and** after execution |
+
+Every listed gate passed. The PowerShell `NativeCommandError` wrapper around Alembic's `INFO` output is a stream-handling artifact, not a migration failure: all migration stages and the final gate succeeded, and no global `PYTEST_ADDOPTS` override was used for the full regression.
+
+### Native Python 3.12 capability evidence
+
+The dedicated Windows run executed all four capability identities natively — no simulation, no shim, no capability skip:
+
+- `test_f0_legacy_autocommit_mode_is_supported` — legacy transaction control **supports** F0 persistence and caller commit;
+- `test_f0_refuses_explicit_sqlite3_autocommit_modes[autocommit-true]` — refused neutrally;
+- `test_f0_refuses_explicit_sqlite3_autocommit_modes[autocommit-false]` — refused neutrally;
+- `test_f0_refused_autocommit_mode_does_not_adopt_a_caller_transaction` — the caller's transaction survives, and the caller commits and rolls back its own sentinel.
+
+This is the native evidence that the local Linux CPython 3.11.2 environment could never supply, and it supersedes the earlier shim-based reasoning.
+
+### Progress-marker counting methodology
+
+The full-backend total was established by **mechanically counting the complete pytest quiet-mode progress stream**, not by reading a final summary line the quiet configuration does not print: `1661` outcome markers = `1657` successful dot markers + `4` skipped markers + `0` failed markers, which reconciles exactly with the independent 1661 collection total. This distinction is preserved deliberately — no explicit `N passed, N skipped` summary was printed for the full run, and none is claimed.
+
+The four skips sit at one-based collection positions **371, 372, 373 and 382**. They are the established Windows POSIX fake-OCR-engine skips in `backend/tests/p3/test_p3_ocr_integration.py`, whose skip decorators are at lines **382, 425, 458 and 932** of the tested revision — verified in this session to match: positions 371–373 are `test_end_to_end_ocr_through_a_real_subprocess`, `test_end_to_end_path_discovery` and `test_a_failing_engine_is_reported_not_swallowed`, and position 382 is `test_stage2_real_subprocess_tsv_reconstructs_glucose_columns`. No fresh per-node skip-reason report was printed and none is claimed. No native-autocommit capability test skipped.
+
+### Hosted CI (verified by Central Engineering)
+
+| run | event | backend job | frontend job | result |
+| --- | --- | --- | --- | --- |
+| `47586996696` | push | `145884248743` (`a763c4c`) | `145884248951` | Python 3.12.16 **passed** · all mandatory steps incl. migration smoke, OpenAPI, scanner |
+| `47587002150` | `pull_request` | `145884264332` (test-merge `afd32ce151cb315a43fb838f585ec9c731336674`) | `145884264567` | Python 3.12.16 **passed** · same steps |
+
+Node 22 frontend CI passed in both runs. Individual hosted test counts are not inferred from the quiet logs.
+
+### Bounded technical acceptance
+
+The owner acceptance covers exactly: F0 writer serialization before persisted authority and source reads; the separate live authentication clock and historical evaluation clock; prevention of the established reset and session-revocation races; external caller transaction ownership protection across all four join policies; the complete 13-model direct and transitive binding inventory with mapper- and table-level resolution; atomic run, selected-source manifest and workflow audit persistence; genuine post-lock failure rollback; native Python 3.12 explicit-autocommit refusal evidence; restoration of the historical test identities; and the D-09 pairing **1661 / 443**.
+
+The documented supported **internal Session configuration boundary** is preserved and is not widened here: the guarantee is that a trusted internal `Session`'s configured binding arrangement resolves to one SQLite `Engine` and one transaction. It is **not** a claim of protection against arbitrary trusted Python inside the process — monkey-patched `Session.get_bind`/`connection`, custom malicious routing, dishonest `Connection` objects, or arbitrary engine/connection event hooks are outside the contract and outside F0's threat model.
+
+Node compatibility is bounded the same way: successful Windows Node 24 execution alongside successful hosted Node 22 CI is accepted, without claiming fresh Windows Node 22 execution or unrestricted Node compatibility.
+
+### Remaining obligations (all still open)
+
+B2 producer projection refusal; omission limits and P3 representability; additional schema-integrity obligations; B3/B4 persistence, leases and tool auditing; migration `0009`; C/D checkpoint integrity and graph orchestration; runtime activation and later P5 stages; Issue #14; P3 `GOLD-EX-11=FAIL / NOT PROVEN` and deferred P4 obligations.
+
+No merge, self-approval, new implementation, test change, dependency change, migration, runtime activation or phase advancement was performed by this continuation. P5 remains `IN_REVIEW_NOT_ACCEPTED`; the merge is owner-controlled. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**

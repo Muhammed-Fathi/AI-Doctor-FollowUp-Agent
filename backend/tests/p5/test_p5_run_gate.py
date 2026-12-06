@@ -8,7 +8,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
 
@@ -49,6 +49,24 @@ from app.services.p5_run_gate import (
 from app.services.seed import seed_demo_data
 
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
+#: Live authentication clock injected into F0 (``F0-C``), distinct from the
+#: historical evaluation clock ``CLOCK``.
+AUTH_CLOCK = CLOCK + timedelta(minutes=10)
+
+
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a fixture read transaction before calling F0 (``F0-A``).
+
+    F0 acquires SQLite's writer lock itself, so it refuses a session that
+    already holds a transaction (including a read-autobegin transaction from a
+    fixture ``SELECT``). Pending fixture writes are asserted absent, never
+    flushed; only a read transaction is ended here.
+    """
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
+
+
 AT = "2026-06-14T08:00:00Z"
 REASON = "selected_separate_recovery_source"
 
@@ -171,6 +189,7 @@ def _start(
     omissions: tuple[CandidateDoctorOmission, ...] = (),
     observation_ids: tuple[str, ...] = (),
 ) -> str:
+    _clean_boundary(db)
     started = create_run_foundation(
         db,
         principal=doctor,
@@ -180,6 +199,7 @@ def _start(
         omissions=omissions,
         client_request_id="f1-start-synthetic",
         as_of_utc=CLOCK,
+        auth_clock=lambda: AUTH_CLOCK,
     )
     db.commit()
     return started.run_id
@@ -617,15 +637,18 @@ def _b1_blocking_snapshot(scoped, root: Path, *, count: int, prior_gate: bool = 
         (_doc(db, patient_id, root, label) for label in ("b1-a", "b1-b")),
         key=lambda doc: doc.id,
     )
+    document_ids = tuple(doc.id for doc in documents)
+    _clean_boundary(db)
     started = create_run_foundation(
         db,
         principal=doctor,
         patient_id=patient_id,
-        document_ids=tuple(doc.id for doc in documents),
+        document_ids=document_ids,
         observation_ids=(),
         omissions=(),
         client_request_id="b1-synthetic-start",
         as_of_utc=CLOCK,
+        auth_clock=lambda: AUTH_CLOCK,
     )
     db.commit()
     if prior_gate:

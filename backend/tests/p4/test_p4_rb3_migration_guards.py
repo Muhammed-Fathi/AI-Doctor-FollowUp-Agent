@@ -11,7 +11,7 @@ import hashlib
 import importlib.util
 import secrets
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -47,6 +47,26 @@ from app.services.seed import seed_demo_data
 ALEMBIC_INI = REPO_ROOT / "backend" / "migrations" / "alembic.ini"
 CLOCK = datetime(2026, 11, 14, 12, tzinfo=UTC)
 CLOCK_ISO = "2026-11-14T12:00:00Z"
+#: Live authentication clock injected into F0 (``F0-C``). Distinct from the
+#: historical evaluation clock ``CLOCK``; inside the synthetic session window
+#: ``2026-11-01T00:00:00Z <= auth < 2026-12-01T00:00:00Z``.
+AUTH_CLOCK = CLOCK + timedelta(minutes=10)
+
+
+def _clean_boundary(db: Session) -> None:
+    """Deliberately end a fixture read transaction before calling F0 (``F0-A``).
+
+    F0 acquires SQLite's writer lock itself, so it refuses a session that
+    already holds a transaction (including a read-autobegin one created by
+    accessing a committed-and-expired ORM attribute). The fixtures pin their
+    primitive identifiers first and end the read transaction here; a leftover
+    staged write fails loudly instead of being silently committed.
+    """
+    assert not (db.new or db.dirty or db.deleted), "setup left pending ORM changes"
+    if db.in_transaction():
+        db.rollback()
+
+
 AT_ISO = "2026-06-14T08:00:00Z"
 POLICY_SHA = "f3bdad3f6a958b65b50598910cc91501dcc53ca210ff90d2e09b14695cb6bd36"
 RB3_TABLES = ("review_item", "evidence_link", "review_evaluation")
@@ -189,8 +209,11 @@ def _seed_proceed_run(db: Session, root: Path, *, suffix: str) -> tuple[str, str
         created_at="2026-11-14T10:00:00Z",
     )
     db.add(obs)
-    db.commit()
-
+    db.flush()
+    # Pin primitives before the commit: touching a committed-and-expired ORM
+    # attribute afterwards would autobegin a read transaction that F0 must
+    # refuse (``F0-A``).
+    patient_id, document_id, observation_id = patient.id, doc.id, obs.id
     principal = Principal(
         user_id=doctor.id,
         username=doctor.username,
@@ -199,15 +222,18 @@ def _seed_proceed_run(db: Session, root: Path, *, suffix: str) -> tuple[str, str
         patient_id=doctor.patient_id,
         session_id=sess.id,
     )
+    db.commit()
+    _clean_boundary(db)
     rec = create_run_foundation(
         db,
         principal=principal,
-        patient_id=patient.id,
-        document_ids=(doc.id,),
-        observation_ids=(obs.id,),
+        patient_id=patient_id,
+        document_ids=(document_id,),
+        observation_ids=(observation_id,),
         omissions=(),
         client_request_id=f"mig-run-{suffix}",
         as_of_utc=CLOCK,
+        auth_clock=lambda: AUTH_CLOCK,
     )
     db.commit()
     gate = evaluate_run_verification_gate(
