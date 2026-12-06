@@ -70,6 +70,114 @@ class DemoCaseStatus(BaseModel):
     seeded: bool
 
 
+DEMO_REVIEW_EVALUATED_RULES: tuple[str, ...] = ("DR-001", "DR-003", "DR-005", "DR-008", "DR-009")
+
+
+class DemoReviewParametersView(BaseModel):
+    """Owner-ratified arbitrary synthetic demo parameters (NOT clinical thresholds)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    baseline_lookback_days: int
+    stale_measurement_days: int
+    demo_delta_systolic_mmHg: str
+    demo_delta_diastolic_mmHg: str
+    demo_delta_heart_rate_bpm: str
+    demo_delta_glucose_mgdl: str
+    ocr_confidence_floor: str
+    conflict_tolerance: str
+    max_items_per_type: int
+    demo_as_of_utc: str
+
+
+class DemoReviewPolicyView(BaseModel):
+    """Explicit DEMO_ONLY ratification boundary, isolated from general runtime policy."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    policy_version: str
+    policy_reference_sha256: str
+    notice: str
+    scope: Literal["demo_only_ratified_synthetic"] = "demo_only_ratified_synthetic"
+    general_runtime_policy_status: Literal["unapproved"] = "unapproved"
+    demo_only: Literal[True] = True
+    evaluated_rule_ids: list[str]
+    gated_prohibited_rule_ids: list[Literal["DR-006"]] = ["DR-006"]
+    dr006_policy: Literal["prohibited_denied"] = "prohibited_denied"
+    review_items_persisted: Literal[False] = False
+    authorization_ref: str
+    parameters: DemoReviewParametersView
+
+
+class DemoReviewItemView(BaseModel):
+    """One read-only DEMO_ONLY review prompt over stored run-scoped evidence."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    display_order: int
+    rule_id: Literal["DR-001", "DR-003", "DR-005", "DR-008", "DR-009"]
+    reason_code: str
+    workflow_hint: Literal["verification_needed", "data_quality", "change_to_review"]
+    message: str
+    trust_basis: Literal["doctor_verified", "self_reported", "mixed"]
+    evidence: list[str]
+    evidence_observation_ids: list[str]
+    stored_lineage_proved: bool
+    policy_version: str
+    dedupe_key: str
+    demo_only: Literal[True] = True
+
+
+class DemoReviewExclusionView(BaseModel):
+    """Layered exclusion identity (L0 loader / L1 eligibility / L2 evaluator)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    layer: Literal["l0_lineage", "l1_eligibility", "l2_evaluator"]
+    observation_id: str
+    reason_code: str
+
+
+class DemoReviewResultView(BaseModel):
+    """Truthful read-only demo review outcome; never implies S0 runtime policy activation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    execution_status: Literal["executed", "not_executed", "unavailable", "denied"]
+    demo_only: Literal[True] = True
+    general_runtime_rules_executed: Literal[False] = False
+    review_items_persisted: Literal[False] = False
+    evaluator: Literal["p4_rb2_deterministic_readonly_adapter"] = (
+        "p4_rb2_deterministic_readonly_adapter"
+    )
+    not_executed_reason: str | None = None
+    denial_reason: str | None = None
+    policy: DemoReviewPolicyView | None = None
+    gate_evaluation_id: str | None = None
+    gate_input_fingerprint_sha256: str | None = None
+    bridge_input_fingerprint_sha256: str | None = None
+    input_identity_sha256: str | None = None
+    output_identity_sha256: str | None = None
+    history_window_days: int = 90
+    selected_observation_count: int = 0
+    eligible_history_observation_count: int = 0
+    scoped_observation_count: int = 0
+    active_fact_count: int = 0
+    items: list[DemoReviewItemView] = Field(default_factory=list)
+    counts_by_rule: dict[str, int] = Field(
+        default_factory=lambda: dict.fromkeys(DEMO_REVIEW_EVALUATED_RULES, 0)
+    )
+    exclusions: list[DemoReviewExclusionView] = Field(default_factory=list)
+
+    @classmethod
+    def not_executed(cls, reason: str) -> DemoReviewResultView:
+        return cls(
+            execution_status="not_executed",
+            not_executed_reason=reason,
+            counts_by_rule={},
+        )
+
+
 class DemoWorkflowStatusResponse(DemoEnvelope):
     enabled: Literal[True] = True
     lifecycle: Literal["single_process_sequential"] = "single_process_sequential"
@@ -88,6 +196,7 @@ class DemoWorkflowStatusResponse(DemoEnvelope):
         "isolated_sqlite_decisions_tasks_and_snapshots"
     )
     restart_recovery_supported: Literal[False] = False
+    demo_review: DemoReviewPolicyView | None = None
     drafting: DraftingStatusView
     cases: list[DemoCaseStatus]
     limitations: list[str]
@@ -223,6 +332,10 @@ class DemoRunSummary(BaseModel):
     provider: str | None
     decision: Literal["approve", "edit", "reject"] | None
     task_count: int
+    demo_review_status: Literal["executed", "not_executed", "unavailable", "denied"] = (
+        "not_executed"
+    )
+    demo_review_item_count: int = 0
     updated_at: str
 
 
@@ -285,6 +398,11 @@ class DemoRunView(DemoEnvelope):
     gate: GateView | None
     evidence: EvidenceBundleView | None
     review_flags: list[ReviewFlag]
+    demo_review: DemoReviewResultView = Field(
+        default_factory=lambda: DemoReviewResultView.not_executed(
+            "snapshot_precedes_demo_review_feature"
+        )
+    )
     draft: DraftView | None
     approval: ApprovalDecision | None
     final_summary: str | None
@@ -295,11 +413,17 @@ class DemoRunView(DemoEnvelope):
 
 
 __all__ = [
+    "DEMO_REVIEW_EVALUATED_RULES",
     "ApprovedFollowUpView",
     "DemoCaseStatus",
     "DemoDecisionRequest",
     "DemoDocumentListResponse",
     "DemoEnvelope",
+    "DemoReviewExclusionView",
+    "DemoReviewItemView",
+    "DemoReviewParametersView",
+    "DemoReviewPolicyView",
+    "DemoReviewResultView",
     "DemoRunCreateRequest",
     "DemoRunListResponse",
     "DemoRunSummary",

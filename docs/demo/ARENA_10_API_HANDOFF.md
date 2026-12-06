@@ -5,8 +5,8 @@
 | Audience | Arena 10 (React doctor & patient dashboards) |
 | Backend lane | Arena 9 — branch `arena/206befbf-ai-doctor-followup-agent` |
 | Base | `438108537891cd7f94cae8366d79751b59f0908d` (`main`) |
-| Authority | `OWNER-AUTHORIZE-EMERGENCY-ACADEMIC-DEMO-DELIVERY` (PR #49 comment 7453560982) |
-| Status | **Implemented and smoke-tested on this branch (Draft PR #58)** — existing P1–P3 routes unchanged; all 10 `/api/v1/demo/workflow/*` paths execute real F0/F1/F2 + LangGraph when enabled |
+| Authority | `OWNER-AUTHORIZE-EMERGENCY-ACADEMIC-DEMO-DELIVERY` (PR #49 comment 7453560982) + `OWNER-AUTHORIZE-FUNCTIONAL-V1-FINAL-INTEGRATION` (PR #49 comment 7456002511) |
+| Status | **Implemented and smoke-tested on this branch (Draft PR #58)** — existing P1–P3 routes unchanged; all 10 `/api/v1/demo/workflow/*` paths execute real F0/F1/F2 + LangGraph when enabled; Functional V1 adds additive, read-only `DEMO_ONLY` review prompts (`demo_review`, §3.9) while `SharedGraphState` `review_flags=[]` / `policy_status="unapproved"` / `rules_executed=false` remain unchanged |
 | Notice | **EDUCATIONAL / SYNTHETIC DATA / NOT FOR CLINICAL USE** |
 
 > Do not invent endpoints or fields. Every route below either already exists on `main` (§2) or is the exact isolated demonstration contract Arena 9 is implementing (§3). If a response field is `null` or an array is empty, render the unavailable/empty state honestly — never synthesize placeholder clinical content.
@@ -158,6 +158,31 @@ Every response includes `"disclaimer": "EDUCATIONAL / SYNTHETIC DATA / NOT FOR C
   "checkpoint_persistence": "in_process_memory_only",
   "durable_demo_store": "isolated_sqlite_decisions_tasks_and_snapshots",
   "restart_recovery_supported": false,
+  "demo_review": {
+    "policy_version": "demo-policy-1.1.0",
+    "policy_reference_sha256": "f3bdad3f6a958b65b50598910cc91501dcc53ca210ff90d2e09b14695cb6bd36",
+    "notice": "DEMO review prompts only — not clinical risk assessment. Not for clinical use.",
+    "scope": "demo_only_ratified_synthetic",
+    "general_runtime_policy_status": "unapproved",
+    "demo_only": true,
+    "evaluated_rule_ids": ["DR-001", "DR-003", "DR-005", "DR-008", "DR-009"],
+    "gated_prohibited_rule_ids": ["DR-006"],
+    "dr006_policy": "prohibited_denied",
+    "review_items_persisted": false,
+    "authorization_ref": "OWNER-AUTHORIZE-FUNCTIONAL-V1-FINAL-INTEGRATION (PR #49 issuecomment-7456002511)",
+    "parameters": {
+      "baseline_lookback_days": 90,
+      "stale_measurement_days": 30,
+      "demo_delta_systolic_mmHg": "10",
+      "demo_delta_diastolic_mmHg": "8",
+      "demo_delta_heart_rate_bpm": "15",
+      "demo_delta_glucose_mgdl": "40",
+      "ocr_confidence_floor": "0.7",
+      "conflict_tolerance": "0",
+      "max_items_per_type": 3,
+      "demo_as_of_utc": "2026-11-14T12:00:00Z"
+    }
+  },
   "drafting": {
     "ollama_configured": false,
     "ollama_base_url": "http://127.0.0.1:11434",
@@ -173,7 +198,7 @@ Every response includes `"disclaimer": "EDUCATIONAL / SYNTHETIC DATA / NOT FOR C
   ],
   "limitations": [
     "At least one doctor-verified document is required per run (accepted F0 refuses empty or unverified selections).",
-    "DR-* review-rule thresholds are unapproved and are not executed; review evidence consists of F2 verified facts, observations, comparisons and exclusions.",
+    "Demo review prompts (DR-001/003/005/008/009) use owner-ratified arbitrary synthetic parameters (PR #49 comment 7456002511) read-only via the frozen RB2 evaluator over F2/RB1-scoped stored evidence; the general runtime policy stays unapproved, SharedGraphState.review_flags stays [], no review_item rows are written, and any DR-006 conflict denies the whole invocation.",
     "Single-process sequential lifecycle; no multi-worker concurrency. LangGraph checkpoints live in process memory only; awaiting_decision runs re-seed clinician_approval from the isolated SQLite snapshot rather than restoring durable LangGraph checkpoints.",
     "POST /api/v1/demo/reset returns 409 E_DEMO_RESET_BLOCKED once F0 workflow history exists (accepted B5 guard)."
   ],
@@ -241,7 +266,7 @@ Use this to populate the patient's uploaded reports (the P2 `timeline.documents`
 
 ### 3.5 `GET /api/v1/demo/workflow/runs?patient_id=<uuid>&status=<status>`
 **Auth:** assigned doctor (`patient_id` optional filter — lists runs for assigned patients). Patient callers receive `403 E_FORBIDDEN` (patients read their approved follow-ups via §3.7, never pre-approval drafts).
-**Response `200`:** `{items: DemoRunSummary[], demo_only, disclaimer}` where `DemoRunSummary = {run_id, patient_id, doctor_id, status, halt_reason, as_of_utc, provider: string|null, decision: "approve"|"edit"|"reject"|null, task_count: int, updated_at}`.
+**Response `200`:** `{items: DemoRunSummary[], demo_only, disclaimer}` where `DemoRunSummary = {run_id, patient_id, doctor_id, status, halt_reason, as_of_utc, provider: string|null, decision: "approve"|"edit"|"reject"|null, task_count: int, demo_review_status: "executed"|"not_executed"|"unavailable"|"denied", demo_review_item_count: int, updated_at}`. Legacy snapshots without `demo_review` default to `"not_executed"` / `0`.
 
 ### 3.6 `GET /api/v1/demo/workflow/runs/{run_id}` and run actions
 **Auth:** assigned doctor only (patient → `403 E_FORBIDDEN`).
@@ -350,6 +375,44 @@ Use this to populate the patient's uploaded reports (the P2 `timeline.documents`
     "no_current_reason": null
   },
   "review_flags": [],
+  "demo_review": {
+    "execution_status": "executed",
+    "demo_only": true,
+    "general_runtime_rules_executed": false,
+    "review_items_persisted": false,
+    "evaluator": "p4_rb2_deterministic_readonly_adapter",
+    "not_executed_reason": null,
+    "denial_reason": null,
+    "policy": { "...": "DemoReviewPolicyView — identical object to GET /status .demo_review (null unless executed)" },
+    "gate_evaluation_id": "uuid",
+    "gate_input_fingerprint_sha256": "64-hex",
+    "bridge_input_fingerprint_sha256": "64-hex",
+    "input_identity_sha256": "64-hex",
+    "output_identity_sha256": "64-hex",
+    "history_window_days": 90,
+    "selected_observation_count": 4,
+    "eligible_history_observation_count": 7,
+    "scoped_observation_count": 11,
+    "active_fact_count": 5,
+    "items": [
+      {
+        "display_order": 0,
+        "rule_id": "DR-005",
+        "reason_code": "change_exceeds_demo_parameter",
+        "workflow_hint": "change_to_review",
+        "message": "Systolic BP differs from the previous recorded value by 12 mmHg (self-reported).",
+        "trust_basis": "self_reported",
+        "evidence": ["observation:4db31c0e-dc9c-5695-ad2f-ed612f80e308", "observation:a86e3fd9-e88f-551a-8041-46405097df6c"],
+        "evidence_observation_ids": ["4db31c0e-dc9c-5695-ad2f-ed612f80e308", "a86e3fd9-e88f-551a-8041-46405097df6c"],
+        "stored_lineage_proved": false,
+        "policy_version": "demo-policy-1.1.0",
+        "dedupe_key": "d080cb4c3c97141299395935bb737d7a85c73d94c7d0d096d9fda1fec94fab75",
+        "demo_only": true
+      }
+    ],
+    "counts_by_rule": {"DR-001": 0, "DR-003": 0, "DR-005": 1, "DR-008": 0, "DR-009": 0},
+    "exclusions": []
+  },
   "draft": {
     "draft_id": "uuid",
     "provider": "deterministic_fallback",
@@ -388,7 +451,73 @@ Notes for UI rendering:
 - Numeric values inside `evidence.observations[].value`, `comparisons[].{current_value,baseline_value,delta}` are **exact decimal strings** (matching S0's `ExactDecimal` JSON serialization), e.g. `"158"`, `"12"`, `"13.4"`. `ObservationRead.value` in §2 routes is a JSON number.
 - Drafts never assert clinical conclusions; the fixed non-assertion entry is `"No clinical interpretation, care instruction, or risk assessment is asserted."`. Render whatever the server returns.
 - Show `draft.banner` prominently whenever non-null (fallback or degraded model), plus `provider`, `model` (or "none — deterministic template"), `execution_status`, and `disclaimer`.
-- Render `review_flags` only if non-empty; in this demo it is always `[]` with `policy_status: "unapproved"` — show "Demo DR review rules not activated (policy unapproved); comparisons and exclusions shown directly from verified evidence."
+- **Honesty boundary (do not conflate):** top-level `policy_status` stays `"unapproved"`, `rules_executed` stays `false`, and `review_flags` stays `[]` because the *general runtime policy* remains unaccepted. Render the separate `demo_review` panel (§3.9) labelled **"Academic demo review prompts (synthetic parameters) — not clinical risk assessment; general runtime rules not activated"**.
+- Render `demo_review` strictly by `demo_review.execution_status` (never infer execution from `review_flags` or from `status == "awaiting_decision"` alone):
+  - `"executed"` → show `policy.notice`, per-rule `counts_by_rule`, `items[]` (or "No demo review prompts triggered" when `items` is empty, e.g. Case A), and `exclusions[]`.
+  - `"not_executed"` → show "Demo review rules were not executed" + `not_executed_reason` (`"fact_verification_gate_not_proceed"`, `"review_rules_node_not_reached"`, or `"snapshot_precedes_demo_review_feature"`). Do **not** show "0 findings" — evaluation did not run.
+  - `"denied"` → show `denial_reason` (`"dr006_persistence_not_authorized"`); run is `failed_terminal`, `items` is `[]`, `counts_by_rule` is `{}`, and no draft/approval/task can be created.
+  - `"unavailable"` → reserved literal for fail-closed unavailability; never fabricate items.
+- On `demo_review.items[]`, display `trust_basis` (`"self_reported"` must keep the self-reported badge/wording), `workflow_hint`, and link `evidence_observation_ids` to the evidence table. `stored_lineage_proved: false` on self-reported check-ins is expected and honest (check-ins have no verified document span); never render them as doctor-verified.
+
+---
+
+### 3.9 `demo_review` — Functional V1 read-only `DEMO_ONLY` review contract
+
+**Authority:** `OWNER-AUTHORIZE-FUNCTIONAL-V1-FINAL-INTEGRATION` (PR #49 comment `7456002511`). Evaluates the **unchanged** frozen P4-RB2 deterministic evaluator (`evaluate_offline_rules`) read-only inside `_review_rules` over the actual F0/F1/F2 + P4-RB1-scoped stored evidence (selected current observations + full eligible stored history up to 365d, RB1 layered exclusions, stored-provenance checks). No parallel rule engine, no invented thresholds, no `review_item` / `review_evaluation` / `evidence_link` rows, and no audit rows are written.
+
+**Rule reference (`demo-policy-1.1.0`, arbitrary synthetic parameters — not clinical thresholds):**
+
+| Rule | `reason_code` | `workflow_hint` | Meaning under ratified synthetic parameters |
+|---|---|---|---|
+| `DR-001` | `missing_baseline` | `verification_needed` | Selected current reading has no admissible prior reading of the same measure within 90 days |
+| `DR-003` | `measurement_stale` | `data_quality` | Newest admissible stored reading of that measure (full stored history, not just UI list) is >30 days before `demo_as_of_utc` |
+| `DR-005` | `change_exceeds_demo_parameter` | `change_to_review` | Absolute change vs previous reading exceeds SBP 10 mmHg, DBP 8 mmHg, HR 15 bpm, or glucose 40 mg/dL |
+| `DR-008` | `duplicate_or_out_of_order` | `data_quality` | Exact repeated `(measure, measured_at, value)` or `created_at` vs `measured_at` inversion |
+| `DR-009` | `implausible_value` | `data_quality` | Outside fixed demo plausibility bands (SBP 50–300, DBP 20–200, HR 20–250, glucose 10–900) — typo prompt only |
+| `DR-006` | `verified_source_conflict` | *(prohibited — denied)* | Two stored-proved verified sources at the same timestamp disagree. **Never emitted as an item**: denies the entire invocation (`execution_status="denied"`, `items=[]`) |
+
+**Field notes:**
+- `counts_by_rule` has all 5 keys (`DR-001`, `DR-003`, `DR-005`, `DR-008`, `DR-009`) only when `execution_status == "executed"`; otherwise `{}`.
+- `input_identity_sha256` binds the run + exact canonical input set (so two runs on the same patient have distinct input hashes). `output_identity_sha256` is RB3's canonical output-set hash: Case A is always `43dd7a636b6264840d284bb396753cc87d5b73e9496dd405ff27305146c94cb8` (empty output set) and default Case B is `437a7e5c896b2de8d53b252dfd43ba5fc5e5fac9b6aecdeaf519efebdcc5001d`.
+- `evidence_observation_ids` (and `evidence: ["observation:<id>", …]`) are **sorted lexicographically by UUID**, *not* current-first. To show current vs baseline values, look up each ID in `evidence.observations[]` (`role: "selected_current"` vs `"history"`) or `evidence.comparisons[]`.
+- `exclusions[]` items are `{layer: "l0_lineage"|"l1_eligibility"|"l2_evaluator", observation_id: uuid, reason_code: string}` (merged L0–L2 RB3 layered exclusions).
+- `scoped_observation_count` covers the **complete** RB1 stored scope (`selected_observation_count + eligible_history_observation_count`), which can exceed the UI-capped `evidence.observations` list — never infer complete rule inputs from the truncated UI list.
+- `demo_review` survives `approve` / `edit` / `reject`, `GET /runs/{id}`, and single-process restarts (stored in isolated `demo_workflow.db` snapshot extras; zero `app.db` schema changes).
+
+**Real captured Case A (`DEMO-A-001`, default selection — `policy` object abbreviated as `{…}`, identical to §3.1 `demo_review`):**
+```json
+{
+  "execution_status": "executed",
+  "demo_only": true,
+  "general_runtime_rules_executed": false,
+  "review_items_persisted": false,
+  "evaluator": "p4_rb2_deterministic_readonly_adapter",
+  "not_executed_reason": null,
+  "denial_reason": null,
+  "policy": {"policy_version": "demo-policy-1.1.0", "...": "see §3.1 demo_review"},
+  "gate_evaluation_id": "86590454-04ac-4680-acd1-6918b68da5ee",
+  "gate_input_fingerprint_sha256": "fb645501e80b2ffac2e3a3f14797a107dc6a3160df2108cc5a41d1fd7b28c037",
+  "bridge_input_fingerprint_sha256": "eb122e7070019c1709c09eb98349b4f67ac4e3a8a83262d9af8d797e97c48f60",
+  "input_identity_sha256": "d7d1c99068b36a6a6e8ff8f1fa1ca76aef5393f702aab0d8c5a10923cc203fa7",
+  "output_identity_sha256": "43dd7a636b6264840d284bb396753cc87d5b73e9496dd405ff27305146c94cb8",
+  "history_window_days": 90,
+  "selected_observation_count": 3,
+  "eligible_history_observation_count": 6,
+  "scoped_observation_count": 9,
+  "active_fact_count": 5,
+  "items": [],
+  "counts_by_rule": {"DR-001": 0, "DR-003": 0, "DR-005": 0, "DR-008": 0, "DR-009": 0},
+  "exclusions": []
+}
+```
+
+**Real captured Case B (`DEMO-B-001`, default selection — `items` / counts shown in §3.8; run-bound IDs from capture):**
+- `selected_observation_count: 4`, `eligible_history_observation_count: 7`, `scoped_observation_count: 11`, `active_fact_count: 5`.
+- Exactly **1** item: `DR-005` on systolic BP `146 → 158 mmHg` (delta `12 > 10`), `trust_basis: "self_reported"`, `stored_lineage_proved: false`. Diastolic (`+4 ≤ 8`), HR (`+4 ≤ 15`) and glucose (`98 → 104`, `+6 ≤ 40`, mixed trust) stay below the synthetic deltas; no exclusions.
+
+**DR-006 defense-in-depth truth (verified against real producers):**
+1. **P3 R03 + F0/F1 (normal reachable path):** verifying a second same-day verified PDF with a disagreeing value opens blocking `VI-006` (`source_conflict_at_intake`), refuses promotion of a contradicting `Observation`, and `POST /runs` returns `409 E_UNVERIFIED_FACT`; mutating stored observations after F0/F1 invalidates persisted F1 gate evidence (`No current persisted F1 gate evidence is available`) or halts F1 (`selected_observation_inadmissible`), where `demo_review.execution_status` is `"not_executed"`.
+2. **T12 boundary (`_review_rules`):** if RB2 ever evaluates a stored-proved DR-006 conflict, `demo_review` returns `"denied"` (`denial_reason: "dr006_persistence_not_authorized"`, `items: []`, `counts_by_rule: {}`), the graph fails closed as `failed_terminal` with no draft/approval/task, and `POST /decision` returns `409 E_RUN_NOT_PAUSED`.
 
 ---
 
@@ -396,42 +525,79 @@ Notes for UI rendering:
 
 | Case | Patient | Document fixture (generated by `scripts/python/generate_p3_fixtures.py` → PDF) | Flow |
 |---|---|---|---|
-| **A — Verified stable** | `DEMO-A-001` (`11111111-…-111111111111`) | `report_a_clean.txt` (Hemoglobin 13.4 g/dL — verified but outside `map-1.0.0`, so document-only) or `report_a_glucose.txt` | Upload PDF as **patient** (`demo_patient_a`) → doctor verifies all 4–5 facts via `POST /verify` → `GET readiness` (`selectable: true`) → `POST /runs` with doc + `default_observation_ids` → `awaiting_decision` with exact deltas (systolic `120 → 121` `"+1"`, diastolic `79 → 80` `"+1"`, heart rate `74 → 73` `"-1"`, all `self_reported`) → `POST /decision` (`approve`) → `completed` + 1 in-app task; patient sees task & approved summary |
-| **B — Changed measurements** | `DEMO-B-001` (`22222222-…-222222222222`) | `report_b_glucose.txt` (Fasting glucose 104 mg/dL, 2026-11-02) | Verify document facts → creates 1 `doctor_verified` glucose observation → `POST /runs` selecting the verified doc + latest systolic/diastolic/HR/glucose observations → `evidence.comparisons` shows systolic `146 → 158` (`delta: "12"`, `trust_basis: "self_reported"`) and glucose `98 → 104` (`trust_basis: "mixed"`) → draft cites those exact observation IDs with `(self-reported)` wording → doctor approves or edits |
+| **A — Verified stable** | `DEMO-A-001` (`11111111-…-111111111111`) | `report_a_clean.txt` (Hemoglobin 13.4 g/dL — verified but outside `map-1.0.0`, so document-only) | Upload PDF as **patient** (`demo_patient_a`) → doctor verifies all 5 facts via `POST /verify` → `GET readiness` (`selectable: true`) → `POST /runs` with doc + `default_observation_ids` → `awaiting_decision` with exact deltas (systolic `120 → 121` `"+1"`, diastolic `79 → 80` `"+1"`, heart rate `74 → 73` `"-1"`, all `self_reported`) and `demo_review.execution_status: "executed"` with **0 items** (all deltas within synthetic parameters; newest readings 9 days old) → `POST /decision` (`approve`) → `completed` + 1 in-app task; patient sees task & approved summary |
+| **B — Changed measurements** | `DEMO-B-001` (`22222222-…-222222222222`) | `report_b_glucose.txt` (Fasting glucose 104 mg/dL, 2026-11-02) | Verify document facts → creates 1 `doctor_verified` glucose observation → `POST /runs` selecting the verified doc + latest systolic/diastolic/HR/glucose observations → `evidence.comparisons` shows systolic `146 → 158` (`delta: "12"`, `trust_basis: "self_reported"`) and glucose `98 → 104` (`trust_basis: "mixed"`) → `demo_review.execution_status: "executed"` with **1× `DR-005`** (systolic +12 mmHg > 10, `self_reported`) → draft cites those exact observation IDs with `(self-reported)` wording → doctor approves or edits (or rejects → 0 tasks) |
 | **C — Unclear / unverified document** | `DEMO-C-001` (`33333333-…-333333333333`) | `report_c_ambiguous.txt` (`Report date: 03/11/2026`, `Value: 1O5`, no unit on value) | Upload PDF → P3 `GET /extraction` shows pending facts with confusable/ambiguous `quality_flags`; `GET readiness` shows `selectable: false` + `blocking_reasons: ["active_fact_unverified", "document_not_verified"]` → `POST /runs` → **`409 E_UNVERIFIED_FACT`**, zero runs/drafts/tasks → optional correction demo: doctor corrects date `2026-11-03` and value `105` / unit `mg/dL` via `POST /verify`, verifies `test_name` → re-run `POST /runs` with a **new** `Idempotency-Key` → proceeds normally |
 
 ---
 
-## 5. Exact backend startup, seed and local model steps (verified on this branch)
+## 5. Exact backend startup, seed and local model steps (verified against source on this branch)
 
-Requires Python 3.12 (`requires-python = ">=3.12,<3.13"`). Run from the repository root:
+Requires Python 3.12 (`requires-python = ">=3.12,<3.13"`). Run from the repository root.
+`DATABASE_URL` and `DEMO_WORKFLOW_DATABASE_URL` default to `<repo>/data/runtime/app.db` and `<repo>/data/runtime/demo_workflow.db` (`backend/app/core/config.py`). **Guards verified in source:**
+- `app.services.seed` exits `2` unless `DEMO_MODE=true` and `DEMO_SEED_PASSWORD` are set (env or `.env`), and requires Alembic `upgrade head` first.
+- `scripts/python/setup_demo_workflow.py` exits `2` unless `settings.demo_workflow_active` is true (`APP_ENV` in `{local, test}` **and** `DEMO_MODE=true` **and** `DEMO_WORKFLOW_ENABLED=true`), printing `Refusing: set DEMO_MODE=true, DEMO_WORKFLOW_ENABLED=true and APP_ENV=local (or APP_ENV=test in tests) before running demo setup.` It reads `--password`, else `DEMO_SEED_PASSWORD`, else prompts interactively via `getpass`.
+- Verification provenance: the §5.2 CLI chain (migrate → seed → refusal without `DEMO_WORKFLOW_ENABLED` → full setup) was executed against disposable SQLite DBs in CI/Linux; §5.1 PowerShell commands were cross-checked line-by-line against `scripts/powershell/{_common,setup,start,stop}.ps1`, `backend/app/core/config.py`, `backend/app/services/seed.py` and `scripts/python/setup_demo_workflow.py` (not executed on a Windows host here).
+- `Settings` reads `<repo>/.env` automatically; exporting the variables in your terminal as below works even without editing `.env` (and child processes such as `start.ps1` inherit them).
 
-```bash
-# 1) Install locked backend dependencies into an environment, e.g.:
-python -m venv .venv
-.venv/bin/pip install --require-hashes --no-deps -r requirements/requirements-dev.lock   # Windows: .venv\Scripts\pip
-.venv/bin/pip install --no-build-isolation --no-deps -e .
+### 5.1 Windows PowerShell (copy-paste)
 
-# 2) Enable the isolated demo workflow in .env (password is NEVER committed):
-#    APP_ENV=local
-#    DEMO_MODE=true
-#    DEMO_WORKFLOW_ENABLED=true
-#    DEMO_WORKFLOW_DATABASE_URL=sqlite:///data/runtime/demo_workflow.db
-#    OLLAMA_BASE_URL=http://127.0.0.1:11434
-#    LLM_FALLBACK_ENABLED=true
-export DEMO_SEED_PASSWORD='<choose-a-local-demo-password>'
+```powershell
+# 1) Install locked backend dependencies (or run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\setup.ps1 -SkipDatabase -SkipFrontend)
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --require-hashes --no-deps -r requirements\requirements-dev.lock
+.\.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -e .
 
-# 3) Migrate + seed accounts + upload/extract/verify synthetic Cases A, B, C:
-PYTHONPATH=backend .venv/bin/python -m alembic -c backend/migrations/alembic.ini upgrade head
-PYTHONPATH=backend DEMO_MODE=true .venv/bin/python -m app.services.seed
-PYTHONPATH=backend .venv/bin/python scripts/python/setup_demo_workflow.py
+# 2) Enable the isolated demo workflow for this session (also add these to .env if desired):
+$env:APP_ENV = 'local'
+$env:DEMO_MODE = 'true'
+$env:DEMO_WORKFLOW_ENABLED = 'true'
+$env:PYTHONPATH = 'backend'
+$env:OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
+$env:LLM_FALLBACK_ENABLED = 'true'
+$env:DEMO_SEED_PASSWORD = '<choose-a-local-demo-password>'   # never commit; replace before running
+
+# 3) Migrate 0001..0008 + seed demo accounts + upload/extract/verify synthetic Cases A, B, C:
+.\.venv\Scripts\python.exe -m alembic -c backend\migrations\alembic.ini upgrade head
+.\.venv\Scripts\python.exe -m app.services.seed
+.\.venv\Scripts\python.exe scripts\python\setup_demo_workflow.py
 
 # 4) Optional local model (skip to use the honest deterministic template fallback):
 ollama pull qwen2.5:3b-instruct
-#    then set OLLAMA_MODEL=qwen2.5:3b-instruct in .env
+$env:OLLAMA_MODEL = 'qwen2.5:3b-instruct'   # leave unset/empty to force deterministic fallback
+
+# 5a) Backend only on loopback (Arena 10 Vite proxies /api -> http://127.0.0.1:8000):
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# 5b) OR start backend + frontend together from repo root (requires step 1-3 above + frontend npm install):
+#     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\start.ps1
+#     Stop later with: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\powershell\stop.ps1
+```
+
+### 5.2 Linux / macOS bash (copy-paste)
+
+```bash
+# 1) Install locked backend dependencies:
+python3.12 -m venv .venv
+.venv/bin/python -m pip install --require-hashes --no-deps -r requirements/requirements-dev.lock
+.venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+
+# 2) Enable the isolated demo workflow (password is NEVER committed):
+export APP_ENV=local DEMO_MODE=true DEMO_WORKFLOW_ENABLED=true PYTHONPATH=backend
+export OLLAMA_BASE_URL=http://127.0.0.1:11434 LLM_FALLBACK_ENABLED=true
+export DEMO_SEED_PASSWORD='<choose-a-local-demo-password>'
+
+# 3) Migrate 0001..0008 + seed accounts + upload/extract/verify synthetic Cases A, B, C:
+.venv/bin/python -m alembic -c backend/migrations/alembic.ini upgrade head
+.venv/bin/python -m app.services.seed
+.venv/bin/python scripts/python/setup_demo_workflow.py
+
+# 4) Optional local model (skip to use the honest deterministic template fallback):
+ollama pull qwen2.5:3b-instruct
+export OLLAMA_MODEL=qwen2.5:3b-instruct
 
 # 5) Single-process backend on loopback (Arena 10 Vite proxies /api -> 127.0.0.1:8000):
-PYTHONPATH=backend .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 - `setup_demo_workflow.py` is idempotent: re-running reuses identical uploads (`duplicate_reused: true`), creates zero duplicate facts or check-ins, and leaves Case C unverified.

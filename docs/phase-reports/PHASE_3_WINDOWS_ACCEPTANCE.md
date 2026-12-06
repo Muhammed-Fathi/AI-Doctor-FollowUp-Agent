@@ -1230,3 +1230,23 @@ Relative to the prior **1668 collected** / **443** P3 pairing, all 1668 prior no
 The D-09 guard `backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes` is **unchanged**. The `langgraph` import exception in `test_safety_guards.py` and `test_p2_scope_guards.py` is an exact single-file allowlist (`backend/app/agents/demo_graph.py` only); every outbound/model-SDK import ban remains enforced globally across all application modules.
 
 These are **collection counts only** — not a passed-test count and not new Windows acceptance. Local collection used Linux CPython 3.11.2 (CI runs Python 3.12); owner Windows execution (`test_all.ps1`) was not performed by the agent. Every historical collection checkpoint, Windows record, and `GOLD-EX-11=FAIL / NOT PROVEN` result above remains preserved verbatim. `P5=IN_REVIEW_NOT_ACCEPTED`. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.
+
+## 2026-12-06 — Functional V1 read-only demo review D-09 collection reconciliation (1756 / 443)
+
+Under repository owner `Muhammed-Fathi`'s demo-branch scope exception [OWNER-AUTHORIZE-EMERGENCY-ACADEMIC-DEMO-DELIVERY](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7453560982) and bounded read-only review authorization [OWNER-AUTHORIZE-FUNCTIONAL-V1-FINAL-INTEGRATION](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7456002511) (verified live and recorded in `PHASE_PROGRESS.md` before implementation), the demonstration branch `arena/206befbf-ai-doctor-followup-agent` (entry HEAD `bb6c54373b2e0c725a1374f24bd89947347e0a94`) measures **1756 collected**, of which **443** are the P3 suite.
+
+| Suite | Current collected count | Change vs 1745 |
+|---|---:|---:|
+| Whole backend | **1756 collected** | +11 |
+| P3 | **443** | 0 |
+| P2 | 297 | +1 |
+| P4 | 379 | 0 |
+| P5 | 428 | 0 |
+| Demo (`backend/tests/demo/`) | 75 | +10 |
+| Other | 134 | 0 |
+
+Exact delta accounting: no pre-existing test file was edited, removed or renamed, so all 1745 prior node identities are preserved. The +11 comes solely from (a) +1 parametrized `backend/tests/p2/test_p2_scope_guards.py::test_application_modules_are_typed` case for the single new application module `backend/app/services/demo_review.py` (P2 296 -> 297), and (b) +10 tests in the single new test file `backend/tests/demo/test_demo_review_rules.py` (demo 65 -> 75). P3, P4, P5 and other suites are byte-for-byte unchanged in test identity.
+
+The D-09 guard `backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes` is **unchanged**. Initial full-suite local execution (`APP_ENV=ci`) prior to this append reported **1 failed, 1751 passed, 4 skipped**: the sole failure was D-09 itself expecting `**1756 collected**` paired with **443** P3 in this handoff; all other 1751 executed tests (including all 10 new review-rule tests, all safety guards, all P2–P5 suites and all demo workflow tests) passed.
+
+These are **collection counts only** — not a passed-test count and not new Windows acceptance. Local collection and execution used Linux CPython 3.11.2 (hosted CI runs Python 3.12); owner Windows execution (`test_all.ps1`) was not performed by the agent. Every historical collection checkpoint, Windows record, and `GOLD-EX-11=FAIL / NOT PROVEN` result above remains preserved verbatim. `P5=IN_REVIEW_NOT_ACCEPTED`. ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.

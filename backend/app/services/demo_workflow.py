@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -68,6 +69,7 @@ from app.schemas.demo_workflow import (
     DemoCaseStatus,
     DemoDecisionRequest,
     DemoDocumentListResponse,
+    DemoReviewResultView,
     DemoRunCreateRequest,
     DemoRunListResponse,
     DemoRunSummary,
@@ -87,6 +89,7 @@ from app.schemas.demo_workflow import (
 )
 from app.schemas.document import EvidenceRef, VerificationIssue
 from app.services.checkins import observation_to_read
+from app.services.demo_review import ratified_demo_review_policy_view
 from app.services.demo_store import (
     DemoDecisionRecord,
     DemoSnapshot,
@@ -106,7 +109,7 @@ DEMO_EVALUATION_AS_OF_UTC = "2026-11-14T12:00:00Z"
 
 DEMO_LIMITATIONS: list[str] = [
     "At least one doctor-verified document is required per run (accepted F0 refuses empty or unverified selections).",
-    "DR-* review-rule thresholds are unapproved and are not executed; review evidence consists of F2 verified facts, observations, comparisons and exclusions.",
+    "Demo review prompts (DR-001/003/005/008/009) use owner-ratified arbitrary synthetic parameters (PR #49 comment 7456002511) read-only via the frozen RB2 evaluator over F2/RB1-scoped stored evidence; the general runtime policy stays unapproved, SharedGraphState.review_flags stays [], no review_item rows are written, and any DR-006 conflict denies the whole invocation.",
     "Single-process sequential lifecycle; no multi-worker concurrency. LangGraph checkpoints live in process memory only; awaiting_decision runs re-seed clinician_approval from the isolated SQLite snapshot rather than restoring durable LangGraph checkpoints.",
     "POST /api/v1/demo/reset returns 409 E_DEMO_RESET_BLOCKED once F0 workflow history exists (accepted B5 guard).",
 ]
@@ -222,6 +225,7 @@ class DemoWorkflowService:
         active = "ollama" if ollama_ok else "deterministic_fallback"
         return DemoWorkflowStatusResponse(
             as_of_utc=DEMO_EVALUATION_AS_OF_UTC,
+            demo_review=ratified_demo_review_policy_view(),
             drafting=DraftingStatusView(
                 ollama_configured=bool(self.settings.ollama_model),
                 ollama_base_url=self.settings.ollama_base_url,
@@ -495,22 +499,31 @@ class DemoWorkflowService:
         client_request_id: str | None = None,
         from_gate: bool = False,
     ) -> SharedGraphState:
+        captured_review: list[DemoReviewResultView] = []
+        exec_ctx = replace(ctx, review_sink=captured_review.append)
         try:
             result = (
-                self.runner.revalidate_from_gate(state, ctx)
+                self.runner.revalidate_from_gate(state, exec_ctx)
                 if from_gate
-                else self.runner.run_until_pause(state, ctx)
+                else self.runner.run_until_pause(state, exec_ctx)
             )
             final_state = result.state
         except ApiError as exc:
             # Fail closed: producer/evidence error after F0 persists a terminal
             # error snapshot with no draft, no approval and no task.
             final_state = self._terminal_failure_state(state, ctx, exc)
+        if captured_review:
+            demo_review = captured_review[-1]
+        elif final_state.status is RunStatus.NEEDS_VERIFICATION:
+            demo_review = DemoReviewResultView.not_executed("fact_verification_gate_not_proceed")
+        else:
+            demo_review = DemoReviewResultView.not_executed("review_rules_node_not_reached")
         self.store.save_snapshot(
             final_state,
             dropped_claim_count=int(final_state.model_metadata.get("dropped_claim_count", "0")),
             provider_mode=ctx.provider_mode,
             client_request_id=client_request_id,
+            demo_review=demo_review.model_dump(mode="json"),
         )
         sync_app_run_status(self.app_engine, final_state, principal=ctx.principal)
         return final_state
@@ -579,6 +592,7 @@ class DemoWorkflowService:
             decision = self.store.get_decision(snap.run_id)
             tasks = self.store.list_tasks(allowed_patient_ids=[snap.patient_id])
             count = sum(1 for task in tasks if task.workflow_run_id == snap.run_id)
+            review = self._snapshot_review(snap)
             items.append(
                 DemoRunSummary(
                     run_id=snap.run_id,
@@ -594,6 +608,8 @@ class DemoWorkflowService:
                     ),
                     decision=decision.decision if decision else None,  # type: ignore[arg-type]
                     task_count=count,
+                    demo_review_status=review.execution_status,
+                    demo_review_item_count=len(review.items),
                     updated_at=snap.updated_at,
                 )
             )
@@ -841,6 +857,12 @@ class DemoWorkflowService:
     # -- tasks & approved follow-ups -----------------------------------------#
 
     @staticmethod
+    def _snapshot_review(snapshot: DemoSnapshot) -> DemoReviewResultView:
+        if snapshot.demo_review is None:
+            return DemoReviewResultView.not_executed("snapshot_precedes_demo_review_feature")
+        return DemoReviewResultView.model_validate(snapshot.demo_review)
+
+    @staticmethod
     def _task_view(row: DemoTaskRecord) -> FollowUpTaskView:
         return FollowUpTaskView(
             task_id=row.task_id,
@@ -1041,6 +1063,7 @@ class DemoWorkflowService:
             gate=gate_view,
             evidence=evidence_view,
             review_flags=state.review_flags,
+            demo_review=self._snapshot_review(snapshot),
             draft=draft_view,
             approval=state.approval,
             final_summary=final_summary,
