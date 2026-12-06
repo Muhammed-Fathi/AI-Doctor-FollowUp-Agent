@@ -1306,3 +1306,185 @@ for n in (0,19,20,21,28,29): main(n)
 **Remaining blockers:** supported-runtime execution of the packet; full real P3 source-upload/recovery/decision lineage rather than directly inserted setup rows; 0/19/20/21/max plus duplicate, overlap, unauthorized and invalid-history end-to-end controls; P3 scoped 20/21 and per-field limits; F02 typed-refusal and exact round-trip experiments; comprehensive matrix and finalized signatures/ownership; review and owner ratification of any correction. Existing P3/P4 limitations, B3/B4, schema integrity, migration 0009, C/D, runtime activation and issue #14 stay open. No merge, self-approval, phase advancement, clinical conclusion or clinical use.
 
 **Probe/check development record:** initial scratch invocation exited 1 because a setup read transaction was still active at F0 entry; after retaining the patient ID before rollback, the next exited 1 when the diagnostic tried to access nonexistent `ApiError.message`. The next invocation exited 0 with 0/19/20/21/28 results; an expanded attempt exited 1 because strict S0 Python validation was incorrectly fed JSON-mode strings rather than JSON validation. The corrected expanded probe and the final version embedded above both exited 0 with the results tabulated. No failing attempt was represented as successful. On the first scan after embedding the code, scanner exited 1 on its synthetically named literal seed-password pattern. The synthetic seed was changed to a joined fixture string in the uncommitted append; the final probe was rerun successfully and the final scanner exited 0. No credential was used or recorded.
+
+## 2026-12-06 — B2 completion continuation: API-produced lineage and partial projection experiment
+
+**Status: incomplete.** This adds real-producer evidence and a disposable prototype, but does not satisfy the requested comprehensive owner packet, complete negative-control matrix or F02 proof. `B2_REMAINING=OWNER_PROOF_EXECUTION_REQUIRED` (not COMPLETE_PROOF_PACKET); `P5=IN_REVIEW_NOT_ACCEPTED`. No executable source, tests, migration or runtime was changed. Academic / synthetic data only; not for clinical use.
+
+Entry HEAD `c4c48c8acd50509adf481aabd5d1036f8a768341`, tree `acbf1bfa79d11c423d980411115a601cf160c039`, clean worktree, non-shallow repository, accepted main `26dddd00e1080b80f51859c430dead72ea9e5ae4` is ancestor, remote assigned branch and remote main matched. Both live owner authorizations were reverified: [original proof](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7449117177) and [supplementary environment recovery](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7449244707). Existing `/tmp/arena55-b2-recovery-deps` reused; Python 3.11.2 / SQLite 3.40.1 / SQLAlchemy 2.1.8 / Pydantic 2.14.3 / FastAPI 0.162.7 / pytest 9.2.0. This is supplementary, not supported-runtime acceptance.
+
+### Real P3 path and F0/F1/S0 results
+
+A temporary pytest probe (source below) used the repository's real migrated 0008 P3 fixtures, TestClient, actual patient bearer session, actual upload/extraction of synthetic text-layer PDFs, doctor verify/reject endpoints, P3-created `verification_issue` rows, and recovered uploads with actual `recovery_of` links. It created distinct 20-, 21- and 28-omission scenarios (three, three and four selected documents respectively), with each omitted ancestor rejected by the doctor and each selected terminal document verified. The selected chains used different dates to avoid unrelated same-day source-conflict blockers. Actual output, command exit 0:
+
+```text
+API n 20 offline valid True blocks []
+API n 20 F1 proceed
+API n 21 offline valid True blocks []
+API n 21 F1 refusal 409 E_VALIDATION Run manifest is invalid.
+API n 28 offline valid True blocks []
+API n 28 F1 refusal 409 E_VALIDATION Run manifest is invalid.
+4 passed in 5.44s
+```
+
+For all three, P4 inspection accepted the full API-created ancestry and the F0 service succeeded; the caller committed. The probe asserted exact sorted saved omission IDs against receipt IDs, exact per-document original open VI-002 ID, actual doctor ID, original document hash and omission reason. The 20 manifest was built from actual stored rows and round-tripped with the same fingerprint; the 21/28 cases returned the scratch capacity-refusal type before creating any S0 manifest. On 21/28, F1 returned the exact `409 E_VALIDATION` / `Run manifest is invalid.`; its own transaction was ended, with zero gate evaluation, blocker or `workflow.gate.evaluated` audit rows. No partial state was published. This **upgrades** the earlier valid-fixture-only 21/28 reachability result to API-produced ancestry and real F0 persistence in supplementary Python 3.11. F2 was not run in this new API experiment; prior F2 evidence remains the earlier fixture experiment. The successful 20 F1 receipt was round-tripped through the scratch `project_gate`, retaining its F1 fingerprint and leaving optional persisted gate-evaluation ID `None`.
+
+The first version used a single report date for every selected chain; all three tests failed because P3 correctly left selected-source conflict issues open (`open_verification_issue`). This was a fixture error, not an established bound or an attempt to bypass a guard. Changing synthetic dates by chain produced the results above without touching production validators or triggers. Initial scratch runs exited 1 (three failures); the final command below exited 0. The prior 0/19/20/21/28 fixture and 29 lineage evidence is unchanged. Source and existing P3 `test_r6_recovery_source_correctness` additionally show consecutive recovery is permitted; that test exercises one cross-patient refusal and a two-recovery chain, but is not a substitute for all requested negative controls.
+
+### F02: narrowly scoped experimental projection, not a final implementation contract
+
+The following test defines disposable `ProjectionRefusal` and `project_manifest`/`project_gate`. In this experiment the manifest projector is called only after actual F0 success and caller commit, queries saved source rows, checks receipt IDs exactly and refuses only the known >20 capacity mismatch; it never catches all Pydantic errors and never invents a gate ID, decision or state. It demonstrates exact 20 manifest preservation and 21/28 refusal. It is **not suitable for deployment**: receipt authenticity is guaranteed only by test call discipline; the helper uses assertions and its signature accepts a dataclass that a caller could construct. It does not verify all metadata corruption, transaction ownership or every boundary, so its types/signatures are experimental rather than ratifiable final design. A crafted `RunGateOverflowRefusal` control is passed through unchanged; this shows type separation only, not a producer-origin overflow experiment. Existing F1 overflow and 119-issue/message-distinct tests remain accepted evidence, not newly exercised by this helper. F2/S1 already map drift/projection errors to `ToolResult` and retain their read-only ownership; duplicating those adapters is not justified by this experiment.
+
+A future real trusted boundary must explicitly authenticate its scoped persisted inputs; use bounded closed-vocabulary metadata, preserve actual counts, and distinguish valid saved producer overflow from pre-persistence F1 overflow, invalid caller input, corruption and infrastructure failure. It must leave state unpublished on refusal without rollback of another owner's transaction. It must not use an exception-wide Pydantic catch as evidence of a valid producer defect. Exact validated types and the 119-issue and message-distinct round-trips through the *new* projection remain unproven.
+
+### P3 scope and capacity decision remains open
+
+`STATE_AND_GRAPH_CONTRACT.md` names N2's verification output and distinguishes P3 issues from F1 blockers, but does not explicitly settle whether the state list includes only open selected-document P3 issues, historical omitted-document issues, or any unselected patient issues. S0 enforces unique P3 IDs and max 20; F1 historical IDs identify omitted VI-002 independently. `_issue_schemas` filters missing stored fact links and constructs document fallback evidence, so it must not be assumed a lossless authoritative runtime projection. The previous 21-DTO list test does not determine legitimate graph scope. The concrete owner decision is scope/open-vs-resolved membership and authoritative reconstruction rules; capacity must follow that scope and real producer limits. Do not automatically widen this list to 28 or 220. Missing/invalid provenance should be refused or verified against the actual scoped source, not fabricated. Full P3 per-field and scoped 20/21 producer witnesses remain outstanding.
+
+### Candidate omission correction comparison (not authorized implementation)
+
+* **A — align F1 and S0 to 28:** candidate constants `MAX_MANIFEST_OMISSIONS = 28` in `backend/app/agents/state.py` and a named matching F1 stored-manifest limit in `backend/app/services/p5_run_gate.py`; preserve full IDs, ordering, messages, fingerprints, source/doctor/VI-002 verification, F1's historical replay/collision priority, and all other bounds. It would permit F1 to examine already-persisted valid 21–28 manifests after independent validation, instead of stranding them. F2 currently invokes locked F1 inspection and must be regression-tested as a consumer; no HTTP F1/F2 caller or runtime graph exists. Any source/version/fingerprint behavior must be proven, not inferred from changing a literal. Older state readers reject expanded lists; state-schema/checkpoint compatibility and version policy require explicit owner ratification. Existing schema 1.0.0 is not blanket approval for this further widening.
+* **B — reject >20 in F0 before persistence:** prevents new large manifests but narrows accepted F0 behavior and does not repair already persisted valid 21–28 rows. It modifies F0's preventive-fencing boundary and requires care not to alter locking, clock separation, transaction ownership, 13-model inventory or replay semantics. It is not preferred here.
+
+Both options must continue rejecting invalid stored manifests and preserve all safety/authority boundaries. A is the narrower semantic correction given the actual API witness, **subject to owner review**, not implemented. Candidate regressions: `backend/tests/p5/test_p5_run_gate.py`, `backend/tests/p5/test_p5_evidence_bridge.py`, `backend/tests/p5/test_p5_state.py`, `backend/tests/p5/test_p5_run_foundation.py`, `backend/tests/p4/test_p4_recovery_selection_candidate.py`, and a separately authorized new test/module for trusted projection if the owner ratifies one. Contracts `docs/contracts/STATE_AND_GRAPH_CONTRACT.md` and any affected tool/data contract must be reviewed. B3/B4, schema integrity, 0009, C/D and runtime remain open.
+
+### Executed verification
+
+* Scratch command: `PYTHONPATH=/tmp/arena55-b2-recovery-deps:backend:backend/tests/p3:backend/tests/p2:scripts/python /usr/bin/python -m pytest -p conftest -s -q --tb=short --show-capture=no /tmp/arena55_api_chain_test.py` → exit 0, 4 passed; exact source SHA-256 `c8c88ea7df237c62a6c3f71c8b28e31c27257f7f2ed2f4597138837a66cdc0e8`. The three parameter cases run real API/service flows; the fourth is the crafted overflow type control.
+* `PYTHONPATH=/tmp/arena55-b2-recovery-deps:backend /usr/bin/python -m pytest backend/tests/p3/test_p3_rejection_recovery.py::test_r6_recovery_source_correctness backend/tests/p4/test_p4_recovery_selection_candidate.py backend/tests/p5/test_p5_state.py::test_b2_migrated_f0_f1_119_issue_witness backend/tests/p5/test_p5_state.py::test_b2_migrated_f1_message_multiplicity backend/tests/p5/test_p5_s1_tools.py` → exit 0, 82 passed.
+* Complete 1661 node IDs collected with `--collect-only -o addopts='' -q`, exactly ordered-equal to the prior accepted-main archive collection; P2 284 / P3 443 / P4 379 / P5 421 / other 134. Targeted `test_handoff_test_count_matches_the_suite_it_describes` under normal pytest configuration → exit 0, 1 passed. Ruff lint and format → exit 0, 147 files already formatted; scanner → exit 0. No full backend run was repeated.
+
+### Reproducible source for this supplementary experiment (NOT the requested complete packet)
+
+The block is exact UTF-8 test source, SHA-256 `c8c88ea7df237c62a6c3f71c8b28e31c27257f7f2ed2f4597138837a66cdc0e8`. It depends on the accepted repository's P3 test fixtures and fixture builder, rather than being self-contained. To reproduce, extract between the markers to a temporary file with `.py` suffix, verify the hash, set `PYTHONPATH` to the dependency directory (if needed), `backend`, `backend/tests/p3`, `backend/tests/p2`, `scripts/python` using the platform's path separator, and run `python -m pytest -p conftest -s -q --tb=short --show-capture=no <temporary-file>`. The P3 pytest fixtures create migrated DBs and upload files in pytest `tmp_path`, close TestClient/sessions and dispose engines; they never target application data. This is a reproducible evidence fragment only. It lacks the requested unified Windows-portable, complete proof packet and must not be represented as one.
+
+<!-- ARENA55-API-PROBE-BEGIN -->
+```python
+from datetime import timedelta
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from typing import Literal
+from uuid import UUID
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from app.core.enums import Role
+from app.core.policies import Principal
+from app.db.models import User,UserSession,Patient,VerificationIssue,RunSourceOmission,RunGateEvaluation,RunGateBlocker,AuditEvent,RunSelectedDocument,Document
+from app.agents.state import SelectedSourceManifest,GateEvaluationRef
+from app.services.p5_run_foundation import RunFoundationReceipt
+from app.services.p5_run_gate import RunGateReceipt,RunGateOverflowRefusal
+from sqlalchemy import func
+from app.services.p4_recovery_selection_candidate import CandidateDoctorOmission,inspect_offline_recovery_selection
+from app.services.p5_run_foundation import create_run_foundation
+from app.services.p5_run_gate import evaluate_run_verification_gate
+from app.core.errors import ApiError
+from support import FIXED_NOW
+from test_p3_rejection_recovery import _glucose_pdf,_accepted,_reject_value,_facts,_verify
+
+@dataclass(frozen=True, slots=True)
+class ProjectionRefusal:
+    producer: Literal['f0_manifest']
+    reason: Literal['omission_capacity']
+    run_id: UUID
+    actual_count: int
+    capacity: Literal[20] = 20
+    producer_persisted: Literal[True] = True
+
+
+def project_manifest(session: Session, receipt: RunFoundationReceipt) -> SelectedSourceManifest | ProjectionRefusal:
+    # Experimental-only trusted input from real F0; caller has committed the rows.
+    docs=session.execute(select(RunSelectedDocument).where(RunSelectedDocument.workflow_run_id==receipt.run_id).order_by(RunSelectedDocument.document_id)).scalars().all()
+    rows=session.execute(select(RunSourceOmission).where(RunSourceOmission.workflow_run_id==receipt.run_id).order_by(RunSourceOmission.document_id)).scalars().all()
+    assert tuple(x.document_id for x in docs)==receipt.document_ids
+    assert tuple(x.document_id for x in rows)==receipt.omission_document_ids
+    assert not receipt.observation_ids
+    if len(rows)>20:
+        assert len(rows)<=28
+        return ProjectionRefusal(producer='f0_manifest',reason='omission_capacity',run_id=UUID(receipt.run_id),actual_count=len(rows))
+    return SelectedSourceManifest.build(document_ids=[d.document_id for d in docs],documents=[dict(document_id=d.document_id,source_sha256=d.source_sha256,source_status=d.source_status) for d in docs],omission_document_ids=[r.document_id for r in rows],omissions=[dict(document_id=r.document_id,vi002_issue_id=r.vi002_issue_id,reason_code=r.reason_code,doctor_id=r.doctor_id,source_sha256=r.source_sha256) for r in rows])
+
+
+def project_gate(receipt: RunGateReceipt | RunGateOverflowRefusal) -> GateEvaluationRef | RunGateOverflowRefusal:
+    if isinstance(receipt,RunGateOverflowRefusal):
+        return receipt
+    assert isinstance(receipt,RunGateReceipt)
+    return GateEvaluationRef.model_validate_json(json.dumps(asdict(receipt)))
+
+
+@pytest.mark.parametrize('n',[20,21,28])
+def test_api_chains(api,patient_headers,doctor_headers,fixtures,db,p3_engine,p3_settings,n):
+    omitted=[]; selected=[]; sizes=([7,7,7,7] if n==28 else [min(8,n-i) for i in range(0,n,8)])
+    for c,size in enumerate(sizes):
+        parent=None
+        for j in range(size+1):
+            payload=_glucose_pdf(fixtures,value=str(200+n*10+c*20+j),date=f'2026-10-{10+c:02d}')
+            doc=_accepted(api,patient_headers,payload,filename=f'synthetic-{n}-{c}-{j}.pdf',data={'recovery_of':parent} if parent else None)
+            if j<size:
+                response=_reject_value(api,doctor_headers,doc); assert response.status_code==200, response.text
+                omitted.append(doc); parent=doc
+            else:
+                for fact in _facts(api,doctor_headers,doc):
+                    response=_verify(api,doctor_headers,doc,fact['fact_id']); assert response.status_code==200,response.text
+                selected.append(doc)
+    user=db.execute(select(User).where(User.username=='demo_doctor')).scalar_one()
+    token=doctor_headers['Authorization'].split()[-1]
+    stored=db.execute(select(UserSession).where(UserSession.token_sha256==hashlib.sha256(token.encode()).hexdigest())).scalar_one()
+    patient=db.execute(select(Patient).where(Patient.external_ref=='DEMO-A-001')).scalar_one()
+    principal=Principal(user_id=user.id,username=user.username,display_name=user.display_name,role=Role(user.role),patient_id=user.patient_id,session_id=stored.id)
+    pid=patient.id
+    issues=db.execute(select(VerificationIssue).where(VerificationIssue.document_id.in_(omitted),VerificationIssue.issue_type=='VI-002',VerificationIssue.state=='open')).scalars().all()
+    assert len(issues)==n
+    db.rollback()
+    proposals=tuple(CandidateDoctorOmission(doc,'selected_separate_recovery_source') for doc in omitted)
+    with Session(p3_engine) as s:
+        inspection=inspect_offline_recovery_selection(s,principal=principal,patient_id=pid,selected_document_ids=tuple(selected),omission_proposals=proposals,as_of_utc=FIXED_NOW)
+        print('API n',n,'offline valid',inspection.offline_selection_shape_valid,'blocks',[(x.reason_code) for x in inspection.blockers])
+        assert inspection.offline_selection_shape_valid, [x.reason_code for x in inspection.blockers]
+        s.rollback()
+        receipt=create_run_foundation(s,principal=principal,patient_id=pid,document_ids=tuple(selected),observation_ids=(),omissions=proposals,client_request_id=f'api-chain-{n}',as_of_utc=FIXED_NOW,auth_clock=lambda:FIXED_NOW+timedelta(minutes=1)); s.commit()
+        rows=s.execute(select(RunSourceOmission).where(RunSourceOmission.workflow_run_id==receipt.run_id).order_by(RunSourceOmission.document_id)).scalars().all()
+        assert [r.document_id for r in rows]==sorted(omitted)==list(receipt.omission_document_ids)
+        issue_by_doc={i.document_id:i.id for i in issues}
+        for row in rows:
+            original=s.get(Document,row.document_id)
+            assert row.vi002_issue_id==issue_by_doc[row.document_id] and row.doctor_id==principal.user_id
+            assert row.source_sha256==original.sha256 and row.reason_code=='selected_separate_recovery_source'
+        outcome=project_manifest(s,receipt)
+        if n<=20:
+            assert isinstance(outcome,SelectedSourceManifest)
+            assert SelectedSourceManifest.model_validate_json(outcome.model_dump_json())==outcome
+            assert outcome.selection_fingerprint==outcome.compute_fingerprint()
+            assert [x.document_id for x in outcome.omissions]==sorted(omitted)
+        else:
+            assert outcome==ProjectionRefusal('f0_manifest','omission_capacity',UUID(receipt.run_id),n)
+            assert not hasattr(outcome,'gate_evaluation_id') and not hasattr(outcome,'decision')
+        s.rollback()
+        try:
+            gate=evaluate_run_verification_gate(s,principal=principal,run_id=receipt.run_id,validation_clock=FIXED_NOW,upload_root=str(p3_settings.upload_dir))
+            print('API n',n,'F1',gate.decision); assert n==20
+            state_gate=project_gate(gate); assert isinstance(state_gate,GateEvaluationRef)
+            assert state_gate.gate_evaluation_id is None and state_gate.input_fingerprint_sha256==gate.input_fingerprint_sha256
+            assert state_gate.model_dump(mode='json',exclude={'gate_evaluation_id'})==json.loads(json.dumps(asdict(gate)))
+            assert GateEvaluationRef.model_validate_json(state_gate.model_dump_json())==state_gate
+        except ApiError as e:
+            print('API n',n,'F1 refusal',e.status_code,e.code,str(e)); assert n>20 and e.status_code==409 and str(e.code)=='E_VALIDATION' and str(e)=='Run manifest is invalid.'
+            assert not s.in_transaction()
+            assert s.scalar(select(func.count()).select_from(RunGateEvaluation).where(RunGateEvaluation.workflow_run_id==receipt.run_id))==0
+            assert s.scalar(select(func.count()).select_from(RunGateBlocker))==0
+            assert s.scalar(select(func.count()).select_from(AuditEvent).where(AuditEvent.workflow_run_id==receipt.run_id,AuditEvent.event_type=='workflow.gate.evaluated'))==0
+            s.rollback()
+
+
+def test_overflow_is_not_a_receipt_projection():
+    # Crafted control: type separation only, not proof that F1 produced this object.
+    refusal=RunGateOverflowRefusal(run_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',input_fingerprint_sha256='a'*64,blocking_fact_count=41)
+    assert project_gate(refusal) is refusal
+    assert not hasattr(refusal,'decision') and not hasattr(refusal,'gate_evaluation_id')
+```
+<!-- ARENA55-API-PROBE-END -->
+
+**Still required before a complete packet/disposition:** one combined self-contained Windows-portable source and hash-verified extractor, executed on supplementary Python before transfer; full API and deliberately invalid/drift negative controls with row/transaction assertions; P3 documented scope decision and scoped 20/21 evidence; safe trusted producer boundary, complete typed refusal/overflow/infrastructure/corruption separation, 119/message-multiplicity round-trip and rollback ownership; F2 consistency and full identity/fingerprint preservation; supported Python 3.12 owner execution; independent review and exact executable-scope ratification. Do not confuse existing focused test passes or ordinary hosted CI with execution of this untracked scratch probe. Issue #14 remains open; no merge, self-approval, clinical conclusion, runtime activation or phase advancement.
+
+Scanner note: the first post-append scan exited 1 because its forbidden-claim pattern matched a negated readiness phrase in this newly added prose. That phrase was reworded before publication; no prior document bytes were changed. The final post-correction scan was rerun as recorded in the session.
