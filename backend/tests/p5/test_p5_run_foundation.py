@@ -2374,16 +2374,44 @@ _AUTOCOMMIT_CAPABILITY = pytest.mark.skipif(
 )
 
 
-def _engine_with_dbapi_autocommit(url: str, mode: int) -> Engine:
-    """Engine whose every DBAPI connection uses the requested autocommit mode."""
+def _engine_with_dbapi_autocommit(
+    url: str, mode: bool | int, *, enforce_foreign_keys: bool = False
+) -> Engine:
+    """Engine whose every DBAPI connection uses the requested autocommit mode.
+
+    ``mode`` must be one of the three values the native CPython 3.12 setter
+    accepts: the ``True``/``False`` singletons, or the
+    ``sqlite3.LEGACY_TRANSACTION_CONTROL`` constant. Integers ``0``, ``1`` and
+    ``-1`` are *not* interchangeable with them: assigning ``0`` or ``1`` raises
+    ``ValueError: autocommit must be True, False, or
+    sqlite3.LEGACY_TRANSACTION_CONTROL`` on a real 3.12 interpreter. R2 passed
+    ``int(mode)`` here, which a permissive test shim silently accepted and a
+    native interpreter rejected; that defect is corrected by passing the
+    sentinels themselves.
+
+    ``enforce_foreign_keys`` is opt-in and deliberately **off** for the explicit
+    autocommit modes. In PEP 249 mode (``autocommit=False``) the driver opens
+    transactions on its own schedule, so a ``PRAGMA foreign_keys=ON`` issued at
+    connect time is not guaranteed to take effect, and asserting otherwise would
+    be guesswork. The explicit-mode cases write nothing at all (F0 refuses
+    before any statement), so they do not need foreign-key enforcement; only the
+    supported legacy case, which really persists rows, opts in and asserts the
+    pragma actually applied.
+    """
     engine = create_engine(url, connect_args={"check_same_thread": False}, future=True)
 
     @event.listens_for(engine, "connect")
     def _set_autocommit(dbapi_conn: Any, _record: Any) -> None:
+        # Set the native property to the real sentinel object, then (only when
+        # asked) enable foreign keys and verify the pragma took effect.
         dbapi_conn.autocommit = mode
         cursor = dbapi_conn.cursor()
         try:
-            cursor.execute("PRAGMA foreign_keys=ON")
+            if enforce_foreign_keys:
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.execute("PRAGMA foreign_keys")
+                applied = cursor.fetchone()[0]
+                assert applied == 1, f"PRAGMA foreign_keys did not apply (got {applied})"
         finally:
             cursor.close()
 
@@ -2428,12 +2456,15 @@ def test_f0_legacy_autocommit_mode_is_supported(tmp_path: Path):
     url, doctor, patient_id, document_id, observations = _autocommit_case(
         tmp_path, "r2_autocommit_legacy.db"
     )
-    engine = _engine_with_dbapi_autocommit(url, legacy)
+    engine = _engine_with_dbapi_autocommit(url, legacy, enforce_foreign_keys=True)
     try:
         factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         with factory() as session:
             with engine.connect() as probe:
-                assert probe.connection.dbapi_connection.autocommit == legacy
+                # The native property really is the legacy sentinel, and the
+                # foreign-key pragma really applied, before F0 persists anything.
+                assert probe.connection.dbapi_connection.autocommit is legacy
+                assert probe.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
             receipt = _api_call(
                 session,
                 doctor,
@@ -2462,15 +2493,17 @@ def test_f0_refuses_explicit_sqlite3_autocommit_modes(tmp_path: Path, mode_name:
     happen before any authority read, write or authentication-clock sample, and
     must not adopt a caller-owned transaction.
     """
+    # A real boolean object, one of the two sentinels the native setter accepts.
     mode = mode_name == "autocommit-true"
     url, doctor, patient_id, document_id, observations = _autocommit_case(
         tmp_path, f"r2_{mode_name.replace('-', '_')}.db"
     )
-    engine = _engine_with_dbapi_autocommit(url, int(mode))
+    engine = _engine_with_dbapi_autocommit(url, mode)
     provider, samples = _clock_probe(AUTH_CLOCK)
     try:
         with Session(engine, autoflush=False, expire_on_commit=False) as session:
             with engine.connect() as probe:
+                # Identity, not truthiness: the stored value is the singleton.
                 assert probe.connection.dbapi_connection.autocommit is mode
             with pytest.raises(ApiError) as caught:
                 _api_call(
@@ -2503,9 +2536,10 @@ def test_f0_refused_autocommit_mode_does_not_adopt_a_caller_transaction(tmp_path
     url, doctor, patient_id, document_id, observations = _autocommit_case(
         tmp_path, "r2_autocommit_caller.db"
     )
-    engine = _engine_with_dbapi_autocommit(url, int(False))
+    engine = _engine_with_dbapi_autocommit(url, False)
     external = engine.connect()
     try:
+        # The caller's own durable-but-uncommitted work, on its own connection.
         external.exec_driver_sql(
             "INSERT INTO audit_event (id, event_type, actor_type, outcome, idempotency_key, "
             "created_at) VALUES ('r2-ac-sentinel', 'caller.sentinel', 'user', 'ok', "
@@ -2525,11 +2559,34 @@ def test_f0_refused_autocommit_mode_does_not_adopt_a_caller_transaction(tmp_path
                     auth_clock=provider,
                 )
             assert caught.value.status_code == 400
+            assert caught.value.code is ErrorCode.VALIDATION
+            assert caught.value.detail == CLEAN_SESSION_DETAIL
+            # Not adopted: the Session owns no transaction of its own ...
             assert session.in_transaction() is False
+            # ... the clock was never sampled ...
             assert samples == []
+            # ... and the caller's sentinel is untouched and still uncommitted.
             assert _sentinel_row_count(external, "r2-ac-sentinel") == 1
+            with Session(engine) as outsider:
+                assert _sentinel_row_count(outsider, "r2-ac-sentinel") == 0
         finally:
             session.close()
+        # Explicit caller ownership: F0 neither committed nor ended the
+        # caller's work, so the caller can still discard it itself.
+        external.rollback()
+        with Session(engine) as outsider:
+            assert _sentinel_row_count(outsider, "r2-ac-sentinel") == 0
+        # And the caller can equally commit a fresh sentinel of its own.
+        external.exec_driver_sql(
+            "INSERT INTO audit_event (id, event_type, actor_type, outcome, idempotency_key, "
+            "created_at) VALUES ('r2-ac-commit', 'caller.sentinel', 'user', 'ok', "
+            "'r2-ac-commit-key', '2026-11-14T12:00:00Z')"
+        )
+        external.commit()
+        with Session(engine) as outsider:
+            assert _sentinel_row_count(outsider, "r2-ac-commit") == 1
+            assert outsider.execute(select(WorkflowRun)).scalars().all() == []
+            assert _f0_audit_rows(outsider) == 0
     finally:
         external.close()
         engine.dispose()
