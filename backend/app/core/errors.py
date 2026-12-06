@@ -95,6 +95,18 @@ class ErrorCode(StrEnum):
     #: Verified SQLite lock contention prevented acquiring the writer lock.
     DATABASE_BUSY = "E_DATABASE_BUSY"
 
+    # --- Isolated academic demonstration workflow (owner-authorized demo) ----
+    #: Selected document facts are unverified or cannot be represented safely.
+    UNVERIFIED_FACT = "E_UNVERIFIED_FACT"
+    #: Run is not in the paused status required for revalidation or decision.
+    RUN_NOT_PAUSED = "E_RUN_NOT_PAUSED"
+    #: Mutating follow-up action attempted without a committed doctor approval.
+    APPROVAL_REQUIRED = "E_APPROVAL_REQUIRED"
+    #: A different doctor decision was already recorded for this run.
+    APPROVAL_CONFLICT = "E_APPROVAL_CONFLICT"
+    #: Local model required but unavailable/invalid and fallback disabled.
+    MODEL_UNAVAILABLE = "E_MODEL_UNAVAILABLE"
+
 
 #: Default human-readable titles; the contract's catalogue wording, kept short.
 _TITLES: dict[ErrorCode, str] = {
@@ -121,6 +133,11 @@ _TITLES: dict[ErrorCode, str] = {
     ErrorCode.DEPENDENCY_MISSING: "Local dependency missing",
     ErrorCode.DEMO_RESET_BLOCKED: "Demo reset blocked",
     ErrorCode.DATABASE_BUSY: "Database busy",
+    ErrorCode.UNVERIFIED_FACT: "Verification required",
+    ErrorCode.RUN_NOT_PAUSED: "Run is not awaiting this action",
+    ErrorCode.APPROVAL_REQUIRED: "Doctor approval required",
+    ErrorCode.APPROVAL_CONFLICT: "Approval decision conflict",
+    ErrorCode.MODEL_UNAVAILABLE: "Local model unavailable",
 }
 
 #: HTTP status the contract assigns to each P3 document error

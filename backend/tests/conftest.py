@@ -8,6 +8,7 @@ temporary SQLite file.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -23,6 +24,38 @@ from app.db.session import create_db_engine
 from app.main import create_app
 
 ALEMBIC_INI = REPO_ROOT / "backend" / "migrations" / "alembic.ini"
+
+
+def _gha_escape(value: str) -> str:
+    """Escape arbitrary text for a GitHub Actions workflow command property/body."""
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
+    """Surface hosted-CI failure identities in readable check-run annotations.
+
+    Raw GitHub Actions job logs redirect to blob hosts outside the agent
+    sandbox's egress allowlist, whereas check-run annotations are served by
+    ``api.github.com``. Only active when ``GITHUB_ACTIONS=true``; local output
+    is unchanged. ``terminalreporter.write_line`` bypasses pytest capture.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    failed = list(terminalreporter.stats.get("failed", []))
+    errored = list(terminalreporter.stats.get("error", []))
+    for report in (failed + errored)[:40]:
+        fspath, raw_line = str(report.location[0]), report.location[1]
+        rel_path = Path(os.path.relpath(fspath, REPO_ROOT)).as_posix()
+        detail = report.longreprtext if hasattr(report, "longreprtext") else str(report.longrepr)
+        # Keep the tail: assertion summaries / exception lines sit at the end.
+        excerpt = detail[-1500:]
+        when = getattr(report, "when", "collect")
+        message = f"{report.nodeid} [{when}]\n{excerpt}"
+        line = (raw_line or 0) + 1
+        terminalreporter.write_line(
+            f"::error file={_gha_escape(rel_path)},line={line},"
+            f"title=Pytest failure::{_gha_escape(message)}"
+        )
 
 
 @pytest.fixture(scope="session")

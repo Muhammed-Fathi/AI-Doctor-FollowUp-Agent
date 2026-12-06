@@ -73,6 +73,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(system.router)
     app.include_router(v1_router)
 
+    # Emergency academic demo surface: isolated, disabled by default, never part
+    # of the default 17-path P1-P3 OpenAPI contract.
+    if resolved.demo_workflow_active:
+        from app.api.v1.demo_workflow import router as demo_workflow_router
+
+        app.include_router(demo_workflow_router, prefix="/api/v1")
+
     # Contract metadata for the published OpenAPI document: the educational
     # notice (REQ-SEC-05) and the contract versions, so a generated client can
     # detect the schema generation it is talking to.
