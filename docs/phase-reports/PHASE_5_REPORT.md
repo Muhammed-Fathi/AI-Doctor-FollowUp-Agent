@@ -1044,3 +1044,69 @@ The full-backend figure matches the review's stated expectation exactly: **1657 
 The four skipped cases are the native `sqlite3.Connection.autocommit` capabilities, which do not exist on this interpreter. **No Python 3.12 runtime could be obtained in this sandbox** (`uv` downloads and the apt mirror are outside the egress allowlist), so this round provides **no local 3.12 execution evidence**. The corrected fixture's values were validated against a faithful model of the CPython 3.12 setter contract (legacy/`True`/`False` accepted; `0`/`1` rejected), but a model is not native evidence. Authority for native behaviour remains the exact-head hosted Python 3.12.16 CI and owner Windows Python 3.12. Because the prior hosted run proved exactly this contract, the corrected candidate is expected to execute those identities without skips — that is an expectation, not an executed result.
 
 **Boundary unchanged:** no production-source change, no test deletion/renaming/weakening, no artificial skip, no migration, no dependency or CI change, no public HTTP route, no runtime activation. P4 inspectors, the audit service, B5, the session factory, migrations, dependencies, CI and the D-09 guard are byte-identical to entry. P5 remains `IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=FINAL_OWNER_VERIFICATION_REQUIRED`. Unresolved B2 projection-refusal, omission/P3 representability, schema-integrity, B3/B4, C/D, migration `0009` and runtime obligations all remain. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-F0 preventive fencing — FINAL OWNER ACCEPTANCE RECORD
+
+**Disposition: `F0_PREVENTIVE_FENCING=OWNER_ACCEPTED_PENDING_INTEGRATION`. `P5=IN_REVIEW_NOT_ACCEPTED`.** Owner-controlled merge only.
+
+Owner acceptance `OWNER-ACCEPT-P5-F0-PREVENTIVE-FENCING` ([PR #54 comment 7448649705](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/54#issuecomment-7448649705), `2026-12-06T00:47:27Z`) accepts the bounded F0 preventive fencing implementation together with R1, R2, R3 and the D-09 collection correction, and authorizes this append-only record. Recorded in `docs/roadmap/PHASE_PROGRESS.md` before this append.
+
+**Accepted tested revision:** HEAD `a763c4c45fbc779332fa7d345d516489bba11afb`, tree `76013d6dbde2db07a76bf9c6e578b61eb8013115`; accepted `main` `c12446ee22fa5ce7419888732ad232388f820cbc` an ancestor. This continuation is documentation-only: no executable, test, fixture, dependency, migration, guard, CI, handoff or runtime change.
+
+### Owner Windows verification
+
+Executed by the owner; recorded here as owner/Central-Engineering evidence. The four supporting console-capture files were reviewed by Central Engineering and were **not** furnished to this agent session, so none of the figures below are this agent's own execution.
+
+| item | measured |
+| --- | --- |
+| runtime | Windows 10.0.22621.0 · PowerShell 5.1.22621.4249 · Python 3.12.9 · SQLite 3.45.3 · Node v24.15.0 |
+| whole-backend collection | **1661** tests collected in 4.44 s |
+| P3 collection | **443** tests collected in 0.25 s |
+| dedicated native `sqlite3` capability regression | **4 passed, 69 deselected** in 5.25 s · `NATIVE_TEST_EXIT=0` |
+| full backend | **1657** successful progress markers · **4** skipped markers · **0** failed |
+| quality gate | **12 PASS / 0 FAIL / 1 optional SKIP** in 948.8 s · `QUALITY_GATE_EXIT=0` · `F0_WINDOWS_VERIFICATION=PASS` |
+| frontend | typecheck PASS · lint PASS · **13 passed** · production build PASS |
+| other gates | Ruff lint PASS · Ruff format 152 files · alembic upgrade/downgrade/upgrade PASS (head `0008`) · OpenAPI PASS (17/18/43) · scanner PASS (307 files) · wrapper self-test 14 checks · shutdown self-test 38 checks · pip check PASS |
+| identities | exact HEAD/tree and clean tracked worktree verified before **and** after execution |
+
+Every listed gate passed. The PowerShell `NativeCommandError` wrapper around Alembic's `INFO` output is a stream-handling artifact, not a migration failure: all migration stages and the final gate succeeded, and no global `PYTEST_ADDOPTS` override was used for the full regression.
+
+### Native Python 3.12 capability evidence
+
+The dedicated Windows run executed all four capability identities natively — no simulation, no shim, no capability skip:
+
+- `test_f0_legacy_autocommit_mode_is_supported` — legacy transaction control **supports** F0 persistence and caller commit;
+- `test_f0_refuses_explicit_sqlite3_autocommit_modes[autocommit-true]` — refused neutrally;
+- `test_f0_refuses_explicit_sqlite3_autocommit_modes[autocommit-false]` — refused neutrally;
+- `test_f0_refused_autocommit_mode_does_not_adopt_a_caller_transaction` — the caller's transaction survives, and the caller commits and rolls back its own sentinel.
+
+This is the native evidence that the local Linux CPython 3.11.2 environment could never supply, and it supersedes the earlier shim-based reasoning.
+
+### Progress-marker counting methodology
+
+The full-backend total was established by **mechanically counting the complete pytest quiet-mode progress stream**, not by reading a final summary line the quiet configuration does not print: `1661` outcome markers = `1657` successful dot markers + `4` skipped markers + `0` failed markers, which reconciles exactly with the independent 1661 collection total. This distinction is preserved deliberately — no explicit `N passed, N skipped` summary was printed for the full run, and none is claimed.
+
+The four skips sit at one-based collection positions **371, 372, 373 and 382**. They are the established Windows POSIX fake-OCR-engine skips in `backend/tests/p3/test_p3_ocr_integration.py`, whose skip decorators are at lines **382, 425, 458 and 932** of the tested revision — verified in this session to match: positions 371–373 are `test_end_to_end_ocr_through_a_real_subprocess`, `test_end_to_end_path_discovery` and `test_a_failing_engine_is_reported_not_swallowed`, and position 382 is `test_stage2_real_subprocess_tsv_reconstructs_glucose_columns`. No fresh per-node skip-reason report was printed and none is claimed. No native-autocommit capability test skipped.
+
+### Hosted CI (verified by Central Engineering)
+
+| run | event | backend job | frontend job | result |
+| --- | --- | --- | --- | --- |
+| `47586996696` | push | `145884248743` (`a763c4c`) | `145884248951` | Python 3.12.16 **passed** · all mandatory steps incl. migration smoke, OpenAPI, scanner |
+| `47587002150` | `pull_request` | `145884264332` (test-merge `afd32ce151cb315a43fb838f585ec9c731336674`) | `145884264567` | Python 3.12.16 **passed** · same steps |
+
+Node 22 frontend CI passed in both runs. Individual hosted test counts are not inferred from the quiet logs.
+
+### Bounded technical acceptance
+
+The owner acceptance covers exactly: F0 writer serialization before persisted authority and source reads; the separate live authentication clock and historical evaluation clock; prevention of the established reset and session-revocation races; external caller transaction ownership protection across all four join policies; the complete 13-model direct and transitive binding inventory with mapper- and table-level resolution; atomic run, selected-source manifest and workflow audit persistence; genuine post-lock failure rollback; native Python 3.12 explicit-autocommit refusal evidence; restoration of the historical test identities; and the D-09 pairing **1661 / 443**.
+
+The documented supported **internal Session configuration boundary** is preserved and is not widened here: the guarantee is that a trusted internal `Session`'s configured binding arrangement resolves to one SQLite `Engine` and one transaction. It is **not** a claim of protection against arbitrary trusted Python inside the process — monkey-patched `Session.get_bind`/`connection`, custom malicious routing, dishonest `Connection` objects, or arbitrary engine/connection event hooks are outside the contract and outside F0's threat model.
+
+Node compatibility is bounded the same way: successful Windows Node 24 execution alongside successful hosted Node 22 CI is accepted, without claiming fresh Windows Node 22 execution or unrestricted Node compatibility.
+
+### Remaining obligations (all still open)
+
+B2 producer projection refusal; omission limits and P3 representability; additional schema-integrity obligations; B3/B4 persistence, leases and tool auditing; migration `0009`; C/D checkpoint integrity and graph orchestration; runtime activation and later P5 stages; Issue #14; P3 `GOLD-EX-11=FAIL / NOT PROVEN` and deferred P4 obligations.
+
+No merge, self-approval, new implementation, test change, dependency change, migration, runtime activation or phase advancement was performed by this continuation. P5 remains `IN_REVIEW_NOT_ACCEPTED`; the merge is owner-controlled. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
