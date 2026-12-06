@@ -2150,3 +2150,7 @@ As reviewed by Central Engineering, the owner executed Windows build 22621 / Pow
 - **Disposition:** `P5_S2_B1=ACCEPTED_MERGED`, `P5_S2_B2_CAPACITY=ACCEPTED_MERGED`, `P5_S2_B5_CORE=ACCEPTED_MERGED`, `F0_PREVENTIVE_FENCING=OWNER_ACCEPTED_PENDING_INTEGRATION`, `P5=IN_REVIEW_NOT_ACCEPTED`.
 - **Still open:** B2 producer projection refusal; omission limits and P3 representability; additional schema-integrity obligations; B3/B4 persistence, leases and tool auditing; migration `0009`; C/D checkpoint integrity and graph orchestration; runtime activation and later P5 stages; Issue #14; P3 `GOLD-EX-11=FAIL / NOT PROVEN` and deferred P4 obligations. No agent-controlled merge, self-approval, runtime activation or phase advancement.
 - **Safety:** academic/synthetic data only — **NOT FOR CLINICAL USE**.
+
+### 2026-12-06 — P5-S2-B2 remaining proof authorization
+
+Owner authorization [OWNER-AUTHORIZE-P5-S2-B2-REMAINING-PROOF](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7449117177) was verified live on PR #49 before experiments. Required base `26dddd00e1080b80f51859c430dead72ea9e5ae4`; isolated branch `arena/5c7e7972-ai-doctor-followup-agent`. Only append-only proof documentation is authorized; executable changes, runtime activation, merge and phase acceptance are not authorized. P5 remains IN_REVIEW. Academic synthetic data only; not for clinical use.
