@@ -44,12 +44,14 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     failed = list(terminalreporter.stats.get("failed", []))
     errored = list(terminalreporter.stats.get("error", []))
     for report in (failed + errored)[:40]:
-        rel_path = Path(os.path.relpath(report.fspath, REPO_ROOT)).as_posix()
+        fspath, raw_line = str(report.location[0]), report.location[1]
+        rel_path = Path(os.path.relpath(fspath, REPO_ROOT)).as_posix()
         detail = report.longreprtext if hasattr(report, "longreprtext") else str(report.longrepr)
         # Keep the tail: assertion summaries / exception lines sit at the end.
         excerpt = detail[-1500:]
-        message = f"{report.nodeid} [{report.when}]\n{excerpt}"
-        line = (report.lineno or 0) + 1
+        when = getattr(report, "when", "collect")
+        message = f"{report.nodeid} [{when}]\n{excerpt}"
+        line = (raw_line or 0) + 1
         terminalreporter.write_line(
             f"::error file={_gha_escape(rel_path)},line={line},"
             f"title=Pytest failure::{_gha_escape(message)}"
