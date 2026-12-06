@@ -195,6 +195,30 @@ class DemoSnapshot:
     state: SharedGraphState
     banner: str | None
     dropped_claim_count: int
+    demo_review: dict[str, Any] | None = None
+
+
+_UNSET: Any = object()
+
+
+def _encode_extras(
+    existing_raw: str | None,
+    *,
+    banner: str | None,
+    dropped_claim_count: int,
+    demo_review: dict[str, Any] | object | None = _UNSET,
+) -> str:
+    """Merge extras without dropping a stored read-only demo review result."""
+    extras: dict[str, Any] = {}
+    if existing_raw:
+        loaded = json.loads(existing_raw)
+        if isinstance(loaded, dict):
+            extras = loaded
+    extras["banner"] = banner
+    extras["dropped_claim_count"] = dropped_claim_count
+    if demo_review is not _UNSET:
+        extras["demo_review"] = demo_review
+    return json.dumps(extras, sort_keys=True, separators=(",", ":"))
 
 
 def _decision_record(row: DemoApprovalDecisionRow) -> DemoDecisionRecord:
@@ -349,6 +373,9 @@ class DemoStore:
             state=state,
             banner=extras.get("banner"),
             dropped_claim_count=int(extras.get("dropped_claim_count", 0)),
+            demo_review=(
+                extras.get("demo_review") if isinstance(extras.get("demo_review"), dict) else None
+            ),
         )
 
     def save_snapshot(
@@ -360,14 +387,11 @@ class DemoStore:
         final_summary: str | None = None,
         provider_mode: str = "auto",
         client_request_id: str | None = None,
+        demo_review: dict[str, Any] | object | None = _UNSET,
     ) -> None:
         validated = SharedGraphState.revalidate(state)
         state_json = validated.model_dump_json()
         digest = _canonical_sha256(json.loads(state_json))
-        extras = json.dumps(
-            {"banner": banner, "dropped_claim_count": dropped_claim_count},
-            separators=(",", ":"),
-        )
         with _PROCESS_LOCK, Session(self.engine, expire_on_commit=False) as session:
             self._lock(session)
             try:
@@ -383,7 +407,12 @@ class DemoStore:
                             client_request_id=client_request_id or "",
                             state_json=state_json,
                             state_sha256=digest,
-                            draft_extras_json=extras,
+                            draft_extras_json=_encode_extras(
+                                None,
+                                banner=banner,
+                                dropped_claim_count=dropped_claim_count,
+                                demo_review=demo_review,
+                            ),
                             final_summary=final_summary,
                             provider_mode=provider_mode,
                             updated_at=validated.updated_at,
@@ -393,7 +422,12 @@ class DemoStore:
                     existing.status = validated.status.value
                     existing.state_json = state_json
                     existing.state_sha256 = digest
-                    existing.draft_extras_json = extras
+                    existing.draft_extras_json = _encode_extras(
+                        existing.draft_extras_json,
+                        banner=banner,
+                        dropped_claim_count=dropped_claim_count,
+                        demo_review=demo_review,
+                    )
                     existing.final_summary = final_summary
                     existing.provider_mode = provider_mode
                     if client_request_id is not None:
@@ -543,9 +577,10 @@ class DemoStore:
                 snapshot.status = validated.status.value
                 snapshot.state_json = state_json
                 snapshot.state_sha256 = _canonical_sha256(json.loads(state_json))
-                snapshot.draft_extras_json = json.dumps(
-                    {"banner": banner, "dropped_claim_count": dropped_claim_count},
-                    separators=(",", ":"),
+                snapshot.draft_extras_json = _encode_extras(
+                    snapshot.draft_extras_json,
+                    banner=banner,
+                    dropped_claim_count=dropped_claim_count,
                 )
                 snapshot.final_summary = final_summary
                 snapshot.updated_at = validated.updated_at
@@ -649,9 +684,10 @@ class DemoStore:
                 snapshot.status = validated.status.value
                 snapshot.state_json = state_json
                 snapshot.state_sha256 = _canonical_sha256(json.loads(state_json))
-                snapshot.draft_extras_json = json.dumps(
-                    {"banner": banner, "dropped_claim_count": dropped_claim_count},
-                    separators=(",", ":"),
+                snapshot.draft_extras_json = _encode_extras(
+                    snapshot.draft_extras_json,
+                    banner=banner,
+                    dropped_claim_count=dropped_claim_count,
                 )
                 snapshot.final_summary = final_summary
                 snapshot.updated_at = validated.updated_at

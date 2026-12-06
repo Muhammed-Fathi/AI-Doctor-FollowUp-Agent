@@ -17,9 +17,12 @@ Lifecycle::
                   |- reject       -> completed -> END
                   `- approve/edit -> finalizing -> finalize_actions -> completed -> END
 
-The P4 reference review policy artifact is **never executed**: ``review_rules``
-reads verified facts only, leaves ``review_flags=[]``, and keeps
-``policy_status='unapproved'``.
+``review_rules`` reads verified facts via S1 and (when a ``review_sink`` is
+supplied by the isolated demo service) runs ``demo_review.evaluate_demo_readonly_review``
+under the owner-ratified DEMO_ONLY synthetic parameters (PR #49 comment
+``7456002511``). ``SharedGraphState`` is untouched: ``review_flags=[]`` and
+``policy_status='unapproved'`` remain fixed, no ``review_item`` rows are
+written, and any DR-006 finding fails closed with whole-invocation denial.
 
 ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.
 """
@@ -109,6 +112,7 @@ from app.db.models import (
 from app.llm.contracts import DraftOutcome, DraftRequest
 from app.llm.grounding import content_violations
 from app.llm.ollama import DraftMode, GroundedDraftingService
+from app.schemas.demo_workflow import DemoReviewResultView
 from app.services.demo_store import (
     DEFAULT_TASK_NOTE,
     DEFAULT_TASK_TITLE,
@@ -150,6 +154,9 @@ class GraphRunContext:
     auth_clock: Callable[[], datetime]
     provider_mode: DraftMode = "auto"
     patient_alias: str = "Synthetic patient"
+    #: Out-of-band server sink for the separate typed DEMO_ONLY review result;
+    #: never part of ``SharedGraphState``. ``None`` disables demo review capture.
+    review_sink: Callable[[DemoReviewResultView], None] | None = None
 
 
 class ResumeDecisionInput(BaseModel):
@@ -902,8 +909,32 @@ class DemoGraphRunner:
                 )
             facts = result.data
             session.rollback()
-        # Unapproved policy: read_verified_facts ONLY. evaluate_demo_review_rules
-        # is intentionally NOT called; zero DR items are emitted.
+
+        if ctx.review_sink is not None:
+            from app.services.demo_review import evaluate_demo_readonly_review
+
+            # Fresh clean session while workflow_run is still queued (before
+            # sync_app_run_status mirrors paused/awaiting_decision state).
+            with Session(ctx.app_engine, autoflush=False, expire_on_commit=False) as review_db:
+                review = evaluate_demo_readonly_review(
+                    review_db,
+                    principal=ctx.principal,
+                    run_id=state.run_id,
+                    auth_clock=live_clock,
+                    upload_root=upload_root_for(ctx.settings),
+                )
+            # Persist the typed result (zero items on DR-006) before failing closed.
+            ctx.review_sink(review)
+            if review.execution_status == "denied":
+                raise ApiError(
+                    409,
+                    ErrorCode.VALIDATION,
+                    f"{review.denial_reason}: DR-006 verified-source conflict refuses "
+                    "the entire demo review invocation; no draft or task is produced.",
+                )
+
+        # SharedGraphState honesty invariants stay unchanged: review_flags=[]
+        # and policy_status='unapproved'. The typed result travels via review_sink.
         event = _event(
             state,
             ctx,
