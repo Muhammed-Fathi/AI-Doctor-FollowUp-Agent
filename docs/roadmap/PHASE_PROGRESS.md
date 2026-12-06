@@ -2154,3 +2154,11 @@ As reviewed by Central Engineering, the owner executed Windows build 22621 / Pow
 ### 2026-12-06 — P5-S2-B2 remaining proof authorization
 
 Owner authorization [OWNER-AUTHORIZE-P5-S2-B2-REMAINING-PROOF](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7449117177) was verified live on PR #49 before experiments. Required base `26dddd00e1080b80f51859c430dead72ea9e5ae4`; isolated branch `arena/5c7e7972-ai-doctor-followup-agent`. Only append-only proof documentation is authorized; executable changes, runtime activation, merge and phase acceptance are not authorized. P5 remains IN_REVIEW. Academic synthetic data only; not for clinical use.
+
+### 2026-12-06 — B2 remaining proof environment recovery authorization
+
+The owner decision [OWNER-AUTHORIZE-P5-S2-B2-PROOF-ENVIRONMENT-RECOVERY](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7449244707) was verified live and recorded before continuation. It authorizes supplementary isolated Python 3.11 with unchanged applicable hash-locked dependencies, while Python 3.12 remains the supported runtime, and permits only append-only changes to the two existing proof documents. Entry HEAD `d66baee79b4e187350f7ff2ddb38224e8adcb141`, tree `05133d97297fb3a716961bfd9bfae5e3e9dde103`. The prior blocked record is preserved; no implementation, runtime activation, merge or phase acceptance is authorized.
+
+### 2026-12-06 — B2 supplementary recovery evidence, owner proof execution required
+
+The authorized external Python 3.11 environment was provisioned using unchanged hash-locked dependencies; this is supplementary and does not replace supported Python 3.12 evidence. A migrated synthetic **fixture-row** experiment found F0 accepts and persists 21 and 28 omission rows while F1 refuses above 20 and S0 cannot represent the two >20 lists. Full P3 API-produced lineage reachability, projection-refusal implementation proof and scoped P3 issue limits remain outstanding. The phase report records exact boundaries, limitations, a partial reproducible owner rerun packet, and a provisional decision proposal. `B2_REMAINING=OWNER_PROOF_EXECUTION_REQUIRED`; `P5=IN_REVIEW_NOT_ACCEPTED`. No implementation, merge, runtime activation or phase acceptance.
