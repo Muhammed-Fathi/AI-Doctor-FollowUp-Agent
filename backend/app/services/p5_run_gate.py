@@ -71,6 +71,7 @@ from app.services.p5_run_foundation import (
 GATE_VERSION = "1.0.0"
 MAX_GATE_FACTS = 40
 MAX_GATE_OBSERVATIONS = 100
+MAX_GATE_OMISSIONS = 28
 VI_TYPES = frozenset(f"VI-{number:03d}" for number in range(1, 7))
 
 
@@ -253,7 +254,7 @@ def _evaluate_locked(
             .order_by(RunSourceOmission.document_id)
         ).scalars()
     )
-    if not 1 <= len(docs_saved) <= 5 or len(obs_saved) > 20 or len(omissions) > 20:
+    if not 1 <= len(docs_saved) <= 5 or len(obs_saved) > 20 or len(omissions) > MAX_GATE_OMISSIONS:
         raise ApiError(409, ErrorCode.VALIDATION, "Run manifest is invalid.")
     doc_ids = tuple(row.document_id for row in docs_saved)
     obs_ids = tuple(row.observation_id for row in obs_saved)

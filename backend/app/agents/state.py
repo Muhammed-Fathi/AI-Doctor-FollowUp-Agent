@@ -110,8 +110,8 @@ MAX_SELECTED_DOCUMENTS = 5
 MAX_SELECTED_CURRENT = 6
 #: F0 ``MAX_MANIFEST_OBSERVATIONS`` — manifest rows.
 MAX_MANIFEST_OBSERVATIONS = 20
-#: F0 ``MAX_MANIFEST_OMISSIONS``.
-MAX_MANIFEST_OMISSIONS = 20
+#: F0/P4 reachable omission maximum (32 lineage documents including selected sources).
+MAX_MANIFEST_OMISSIONS = 28
 #: F2 ``MAX_FACTS`` — extracted *and* verified fact projections.
 MAX_FACTS = 40
 #: F2 ``MAX_HISTORY_OBSERVATIONS`` — source/history rows.
