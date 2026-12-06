@@ -987,3 +987,60 @@ Accepted `main` `c12446e` **1606** → R1 `3478a47` **1645** → R2 **1661**. Ag
 The D-09 handoff asserts a paired current collection note and still says `1606 collected / 443 P3`, while the tree now collects **1661 / 443**. The R2 authorization forbids editing `PHASE_3_WINDOWS_ACCEPTANCE.md` and forbids overriding pytest options, so the pairing — **1661 collected, of which 443 are the P3 suite** — is reported here for separate owner authorization. That single D-09 test is therefore expected to fail, as it did for every predecessor HEAD; it is a documentation-authorization gap, not a regression in this round.
 
 **Boundary unchanged:** zero production HTTP callers, no graph execution, no runtime policy activation, no `workflow_run.status` transition, no migration `0009`, no new error codes, no change to the P4 inspectors, audit service, session factory, B5, D-09 guard, handoff or CI. P5 remains `IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=R2_REVIEW_REQUIRED`. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
+
+## P5-F0 R3 — test-fixture correction and D-09 collection pairing (final owner verification pending)
+
+Owner authorization `OWNER-AUTHORIZE-P5-F0-R3-AND-D09-1661-443` ([PR #54 comment 7448060688](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/54#issuecomment-7448060688), `2026-12-06T00:04:29Z`) was verified live and appended to `PHASE_PROGRESS.md` in `479de4c` **before** implementation. Entry was the required HEAD `2923ade910dae1fcd8e9cb684d41a43a0721ce78` (tree `99ff8fffb1424bbd8e84e47ed072f96ee98cf260`); accepted `main` `c12446ee22fa5ce7419888732ad232388f820cbc` is an ancestor; local HEAD equalled the remote tip; the tracked worktree was clean; history is complete (459 commits, not shallow). No re-provisioning occurred this round.
+
+### Correction of the R2 hosted-failure record
+
+The R2 phase-report section states that the hosted backend job failed only on D-09. **That was wrong and is corrected here.** Central Engineering retrieved both raw hosted logs and found **four** failed identities under Python 3.12.16:
+
+- push run `47583632537` / backend job `145873537907` (`APP_GIT_SHA` `2923ade`);
+- PR run `47583636335` / backend job `145873549137` (test-merge `788a12ffeda8938efac8d4c73eb1472ff76605c7`).
+
+The four are `test_handoff_test_count_matches_the_suite_it_describes` plus three capability cases — `test_f0_refuses_explicit_sqlite3_autocommit_modes[autocommit-true]`, `[autocommit-false]` and `test_f0_refused_autocommit_mode_does_not_adopt_a_caller_transaction` — all raising `ValueError: autocommit must be True, False, or sqlite3.LEGACY_TRANSACTION_CONTROL`.
+
+### R3-F01 — the capability fixture was genuinely invalid
+
+The R2 helper declared `mode: int` and the call sites passed `int(mode)` / `int(False)`. The native CPython 3.12 setter accepts only the `True`/`False` singletons or `sqlite3.LEGACY_TRANSACTION_CONTROL`; integers `0` and `1` are rejected. The local environment is CPython 3.11.2, where the attribute does not exist, so the cases skipped and the defect was invisible; an earlier permissive shim accepted the integers and therefore did not model the native setter contract. Both facts are disclosed rather than papered over.
+
+Correction (test fixture only): the helper takes `mode: bool | int` and receives the real sentinels; the `int()` conversions are gone; each case asserts the configured native property by **identity**, not truthiness. `PRAGMA foreign_keys` is now opt-in (`enforce_foreign_keys=False` by default) instead of being issued unconditionally at connect time. It is enabled and *asserted to have applied* only for the supported legacy case, which really persists rows. For the explicit autocommit modes it is deliberately off: in PEP 249 mode the driver begins transactions on its own schedule, so a connect-time pragma is not guaranteed to take effect, and those cases write nothing anyway because F0 refuses before any statement. No assertion was weakened, no test was renamed or deleted, and the four original capability-test identities are unchanged.
+
+The caller-transaction case now also proves caller ownership explicitly: the sentinel is uncommitted and invisible to an outsider, the Session owns no transaction of its own, the clock is never sampled, and the caller then rolls its sentinel back itself and commits a fresh one itself, with no F0 run or audit row anywhere.
+
+### R3-F02 — D-09 collection pairing
+
+The owner authorized the already-measured pairing **conditional on the collection and complete node-ID inventory being unchanged**. Both were measured before the handoff was touched:
+
+- complete collected node-ID list at the candidate is **byte-identical** to entry `2923ade` (1661 = 1661; no additions, removals or renames);
+- per-suite breakdown matches the authorization exactly — P2 284, P3 443, P4 379, P5 421, other 134;
+- all **1606** accepted-`main` identities remain present, and all **55** candidate-added identities are preserved.
+
+`docs/phase-reports/PHASE_3_WINDOWS_ACCEPTANCE.md` then received an append-only section containing the guard-compatible token `**1661 collected**, of which **443** are the P3 suite`. Verified mechanically: the pre-existing file is an exact **byte prefix** of the new file (93 889 original bytes, 2 152 appended, zero prior bytes altered). The D-09 guard, `pytest` `addopts` and every other file were untouched.
+
+### Verification actually executed (Linux, CPython 3.11.2, SQLAlchemy 2.1.8, pytest 9.2.0)
+
+| command | result |
+| --- | --- |
+| `pytest backend/tests/p3/test_windows_ocr_acceptance.py::test_handoff_test_count_matches_the_suite_it_describes` (normal repository config) | **passed** |
+| `pytest backend/tests/p3/test_windows_ocr_acceptance.py` | **111 passed** |
+| `pytest backend/tests/p5/test_p5_run_foundation.py` | **69 passed, 4 skipped** |
+| `pytest backend/tests/p5` | **417 passed, 4 skipped** |
+| `pytest backend/tests/p5/test_p5_s2_b5_reset.py` | **54 passed** |
+| `pytest backend/tests/p2` | **284 passed** |
+| `pytest backend/tests/p4` | **379 passed** |
+| `pytest backend/tests` | **1657 passed, 4 skipped, 0 failed** |
+| `ruff check backend/` | clean |
+| `ruff format --check backend/` | 147 files already formatted |
+| alembic upgrade → downgrade `0007` → upgrade | 24 → 21 → 24 tables, head `0008_p4_rb3_review_persistence` |
+| `python3 scripts/python/check_openapi.py` | PASS (17 paths / 18 operations / 43 schemas) |
+| `python3 scripts/python/scan_repository.py` | PASS (307 tracked files) |
+
+The full-backend figure matches the review's stated expectation exactly: **1657 passed, 4 capability skips, 0 failed**.
+
+### Remaining limitation, stated plainly
+
+The four skipped cases are the native `sqlite3.Connection.autocommit` capabilities, which do not exist on this interpreter. **No Python 3.12 runtime could be obtained in this sandbox** (`uv` downloads and the apt mirror are outside the egress allowlist), so this round provides **no local 3.12 execution evidence**. The corrected fixture's values were validated against a faithful model of the CPython 3.12 setter contract (legacy/`True`/`False` accepted; `0`/`1` rejected), but a model is not native evidence. Authority for native behaviour remains the exact-head hosted Python 3.12.16 CI and owner Windows Python 3.12. Because the prior hosted run proved exactly this contract, the corrected candidate is expected to execute those identities without skips — that is an expectation, not an executed result.
+
+**Boundary unchanged:** no production-source change, no test deletion/renaming/weakening, no artificial skip, no migration, no dependency or CI change, no public HTTP route, no runtime activation. P4 inspectors, the audit service, B5, the session factory, migrations, dependencies, CI and the D-09 guard are byte-identical to entry. P5 remains `IN_REVIEW_NOT_ACCEPTED`; `F0_PREVENTIVE_FENCING=FINAL_OWNER_VERIFICATION_REQUIRED`. Unresolved B2 projection-refusal, omission/P3 representability, schema-integrity, B3/B4, C/D, migration `0009` and runtime obligations all remain. **ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.**
