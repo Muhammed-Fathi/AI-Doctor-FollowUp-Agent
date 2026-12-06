@@ -27,9 +27,30 @@ _PUBLIC = {"security": []}
 
 router = APIRouter(tags=["system"])
 
-#: Dependency components that are not implemented yet (P5). They are reported
-#: as ``not_configured`` — an honest state, never a fake ``ok``.
-_UNIMPLEMENTED: DependencyState = "not_configured"
+
+def _ollama_state() -> DependencyState:
+    """Report the configured loopback Ollama model truthfully.
+
+    * ``not_configured`` — no ``OLLAMA_MODEL`` is configured (default).
+    * ``ok`` — loopback ``/api/tags`` lists the configured model.
+    * ``unavailable`` — a model is configured but the loopback probe failed.
+
+    Never fails liveness and never claims a draft was generated.
+    """
+    settings = get_settings()
+    if not settings.ollama_model:
+        return "not_configured"
+    from app.llm.ollama import OllamaProvider
+
+    try:
+        provider = OllamaProvider(
+            base_url=settings.ollama_base_url,
+            model=settings.ollama_model,
+            timeout_seconds=min(2.0, settings.ollama_timeout_seconds),
+        )
+        return provider.probe(timeout=2.0)
+    except ValueError:
+        return "unavailable"
 
 
 def _tesseract_state() -> DependencyState:
@@ -74,7 +95,7 @@ def get_health() -> Health:
         status="ok" if status == "ok" else "degraded",
         version=APP_VERSION,
         db=db_state,
-        ollama=_UNIMPLEMENTED,  # P5: OllamaProvider health probe
+        ollama=_ollama_state(),
         tesseract=_tesseract_state(),
         disclaimer=DEMO_NOTICE,
     )

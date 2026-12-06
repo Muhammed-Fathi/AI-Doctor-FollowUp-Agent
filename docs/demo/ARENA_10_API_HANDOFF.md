@@ -6,7 +6,7 @@
 | Backend lane | Arena 9 — branch `arena/206befbf-ai-doctor-followup-agent` |
 | Base | `438108537891cd7f94cae8366d79751b59f0908d` (`main`) |
 | Authority | `OWNER-AUTHORIZE-EMERGENCY-ACADEMIC-DEMO-DELIVERY` (PR #49 comment 7453560982) |
-| Status | **Contract handoff published before backend implementation completes** — existing P1–P3 routes are live on `main`; `/api/v1/demo/workflow/*` routes are being implemented on this branch |
+| Status | **Implemented and smoke-tested on this branch (Draft PR #58)** — existing P1–P3 routes unchanged; all 10 `/api/v1/demo/workflow/*` paths execute real F0/F1/F2 + LangGraph when enabled |
 | Notice | **EDUCATIONAL / SYNTHETIC DATA / NOT FOR CLINICAL USE** |
 
 > Do not invent endpoints or fields. Every route below either already exists on `main` (§2) or is the exact isolated demonstration contract Arena 9 is implementing (§3). If a response field is `null` or an array is empty, render the unavailable/empty state honestly — never synthesize placeholder clinical content.
@@ -61,7 +61,8 @@ Every error (including 400 body validation) has this shape:
 Codes used by this handoff:
 - `401 E_UNAUTHENTICATED` — missing/expired/revoked/unknown token (identical body for all). Clear local session and show login.
 - `401 E_INVALID_CREDENTIALS` — bad login.
-- `403 E_FORBIDDEN` — wrong role (e.g. patient calling a doctor-only route) or doctor not assigned to the patient.
+- `403 E_FORBIDDEN` — wrong role (e.g. patient or `demo_admin` calling a doctor-only route).
+- `403 E_SCOPE_VIOLATION` — authenticated caller outside patient scope (unassigned doctor, or patient requesting/completing another patient's `patient_id` or `task_id`).
 - `403 E_DEMO_MODE_REQUIRED` — demo reset called with `DEMO_MODE=false`.
 - `404 E_NOT_FOUND` — absent resource, or resource outside caller's scope (existence is not disclosed).
 - `409 E_DUPLICATE_DOCUMENT` — identical SHA-256 already uploaded for this patient (response details carry existing `document_id` where provided; re-fetch readiness).
@@ -69,7 +70,7 @@ Codes used by this handoff:
 - `409 E_VI_004_UNRESOLVED` — document printed patient ref mismatches filing; fact verification cannot clear it.
 - `409 E_DEMO_RESET_BLOCKED` — workflow history exists in `app.db` (accepted B5 guard; to start clean, stop servers and re-initialize local `data/runtime/`).
 - `409 E_IDEMPOTENCY_CONFLICT` — same idempotency key reused with a different payload.
-- `409 E_UNVERIFIED_FACT` — run creation/revalidation blocked by unverified/unrepresentable document evidence; `details` may include structured `verification_issues`.
+- `409 E_UNVERIFIED_FACT` — `POST /runs` preflight refusal **before** F0 (zero runs persisted); `details` carries per-document `reason` and any persisted `verification_issues`. Note: `POST /runs/{id}/revalidate` on an existing `needs_verification` run that is still blocked returns **`200`** with `status: "needs_verification"` and updated `gate`, not `409`.
 - `409 E_RUN_NOT_PAUSED` — decision/revalidation attempted when run is not in the required paused status.
 - `409 E_APPROVAL_CONFLICT` — a different decision was already recorded for this run.
 - `503 E_DATABASE_BUSY` — verified SQLite lock contention (`Retry-After: 1`); safe to retry once.
@@ -107,14 +108,14 @@ Codes used by this handoff:
 | Method & path | Auth | Request / Query | Response |
 |---|---|---|---|
 | `GET /api/v1/patient/check-ins` | patient (self only) | `limit`, `cursor` | `200 {items: ObservationRead[], next_cursor}` |
-| `POST /api/v1/patient/check-ins` | patient (self only) | Header `Idempotency-Key` (recommended, 1..100 chars) + body below | `201 ObservationRead` (replay `200`) |
+| `POST /api/v1/patient/check-ins` | patient (self only) | Header `Idempotency-Key` (recommended, **client-generated UUID string**) + body below | `201 ObservationRead` (replay `200`) |
 
 `CheckInCreate = {measured_at: ISO-with-timezone, measure_type, value: number > 0, unit: string, note?: string <= 500, client_request_id?: string <= 100}`. Clock-skew guard rejects `measured_at` > ~5 min ahead of server time.
 
 ### 2.4 Documents (P3)
 | Method & path | Auth | Request | Response |
 |---|---|---|---|
-| `POST /api/v1/documents/upload` | patient (self) or assigned doctor | `multipart/form-data`: `file` (PDF/PNG/JPEG ≤10 MiB), optional `patient_id` (required for doctor; ignored/validated self for patient), optional `recovery_of` (terminal rejected doc UUID) | `202 {document_id, status: "pending_extraction", sha256, page_count, duplicate_ignored}` |
+| `POST /api/v1/documents/upload` | **patient (self) only** — doctor gets `403` | `multipart/form-data`: `file` (PDF/PNG/JPEG ≤10 MiB, required), `declared_type` (optional `"application/pdf"\|"image/png"\|"image/jpeg"`), `recovery_of` (optional terminal rejected doc UUID). **No `patient_id` field** — scope is always the session's own `patient_id` | `202 {document_id, status: "pending_extraction", sha256, page_count, duplicate_ignored}` |
 | `GET /api/v1/documents/{document_id}` | patient-self or assigned doctor | — | `200 DocumentMeta` |
 | `GET /api/v1/documents/{document_id}/file` | patient-self or assigned doctor | — | raw bytes (`application/pdf` / image); doctor must fetch before OCR verification |
 | `GET /api/v1/documents/{document_id}/extraction` | assigned doctor only | — | `200 ExtractionResponse` (`409 E_EXTRACTION_PENDING` only while `pending_extraction`) |
@@ -173,7 +174,7 @@ Every response includes `"disclaimer": "EDUCATIONAL / SYNTHETIC DATA / NOT FOR C
   "limitations": [
     "At least one doctor-verified document is required per run (accepted F0 refuses empty or unverified selections).",
     "DR-* review-rule thresholds are unapproved and are not executed; review evidence consists of F2 verified facts, observations, comparisons and exclusions.",
-    "Single-process sequential lifecycle; no multi-worker concurrency or authenticated checkpoint restart recovery is claimed.",
+    "Single-process sequential lifecycle; no multi-worker concurrency. LangGraph checkpoints live in process memory only; awaiting_decision runs re-seed clinician_approval from the isolated SQLite snapshot rather than restoring durable LangGraph checkpoints.",
     "POST /api/v1/demo/reset returns 409 E_DEMO_RESET_BLOCKED once F0 workflow history exists (accepted B5 guard)."
   ],
   "demo_only": true,
@@ -212,7 +213,7 @@ Use this to populate the patient's uploaded reports (the P2 `timeline.documents`
 ```
 - `recent_observations` contains admissible observations (`validation != "rejected"`) for the patient within 365 days before `as_of_utc`, newest first.
 - `default_observation_ids` is the server-suggested current set (latest admissible per measure type, at most 6). The doctor may adjust it (0..6 items); 7+ selected observations fail closed at F2.
-- A document is `selectable: true` only when F0's real preflight passes (`verified`, matching printed patient ref, no open P3 issues, all active facts verified with proven doctor decisions). For Case C before correction, `selectable: false` and `verification_issues` / `blocking_reasons` explain why.
+- A document is `selectable: true` only when F0's real preflight passes (`verified`, matching printed patient ref, no open P3 issues, all active facts verified with proven doctor decisions). For Case C before doctor verification, `selectable: false`; `blocking_reasons` (`active_fact_unverified`, `document_not_verified`) and any persisted P3 `verification_issues` explain why (`verification_issues` lists persisted P3 issue rows, so it is `[]` while facts are simply still pending a doctor decision).
 
 ### 3.4 `POST /api/v1/demo/workflow/runs`
 **Auth:** assigned doctor only.
@@ -236,7 +237,7 @@ Use this to populate the patient's uploaded reports (the P2 `timeline.documents`
 - Typical verified run executes synchronously through intake → document readiness/triage → F1 gate → F2 evidence/monitoring comparisons → review evidence → grounded draft → draft validation → `clinician_approval`, returning `status: "awaiting_decision"`.
 - If F1 returns `halt`, returns `201` with `status: "needs_verification"`, `halt_reason: "unverified_facts"`, and real `gate.issues`.
 - If the selected document is not verified (Case C), returns **`409 E_UNVERIFIED_FACT`** with `details: [{field: "document_ids", reason: "active_fact_unverified", "document_id": "...", "verification_issues": [...]}]` and **no run is persisted**.
-- If F1 is `unavailable`, overflows (>40 blocking facts), or F2/S0 cannot represent the producer output, the run fails closed (`failed_terminal`, `errors[]` populated; no draft, no approval, no task).
+- If F1 is `unavailable` or overflows (>40 blocking facts), the run fails closed as `failed_retryable` (`halt_reason: "retry_exhausted"`, `errors[]` populated; owner decision D-01 forbids fabricating a `proceed`/`halt` trace decision for an `unavailable` evaluation). If F2/S0 cannot represent producer output or a draft fails mandatory validation, the run fails closed as `failed_terminal`. Neither path has a draft, approval, or task.
 
 ### 3.5 `GET /api/v1/demo/workflow/runs?patient_id=<uuid>&status=<status>`
 **Auth:** assigned doctor (`patient_id` optional filter — lists runs for assigned patients). Patient callers receive `403 E_FORBIDDEN` (patients read their approved follow-ups via §3.7, never pre-approval drafts).
@@ -345,7 +346,7 @@ Use this to populate the patient's uploaded reports (the P2 `timeline.documents`
         "evidence": [{"kind": "observation", "observation_id": "uuid"}]
       }
     ],
-    "exclusions": [{"observation_id": "uuid", "reason_code": "not_most_recent_prior"}],
+    "exclusions": [{"observation_id": "uuid", "reason_code": "validation_rejected"}],
     "no_current_reason": null
   },
   "review_flags": [],
@@ -395,6 +396,45 @@ Notes for UI rendering:
 
 | Case | Patient | Document fixture (generated by `scripts/python/generate_p3_fixtures.py` → PDF) | Flow |
 |---|---|---|---|
-| **A — Verified stable** | `DEMO-A-001` (`11111111-…-111111111111`) | `report_a_clean.txt` (Hemoglobin 13.4 g/dL — verified but outside `map-1.0.0`, so document-only) or `report_a_glucose.txt` | Upload PDF as patient/doctor → doctor verifies all 4–5 facts via `POST /verify` → `GET readiness` (`selectable: true`) → `POST /runs` with doc + `default_observation_ids` → `awaiting_decision` with small deltas (systolic 122→120→121) → `POST /decision` (`approve`) → `completed` + 1 in-app task; patient sees task & approved summary |
+| **A — Verified stable** | `DEMO-A-001` (`11111111-…-111111111111`) | `report_a_clean.txt` (Hemoglobin 13.4 g/dL — verified but outside `map-1.0.0`, so document-only) or `report_a_glucose.txt` | Upload PDF as **patient** (`demo_patient_a`) → doctor verifies all 4–5 facts via `POST /verify` → `GET readiness` (`selectable: true`) → `POST /runs` with doc + `default_observation_ids` → `awaiting_decision` with exact deltas (systolic `120 → 121` `"+1"`, diastolic `79 → 80` `"+1"`, heart rate `74 → 73` `"-1"`, all `self_reported`) → `POST /decision` (`approve`) → `completed` + 1 in-app task; patient sees task & approved summary |
 | **B — Changed measurements** | `DEMO-B-001` (`22222222-…-222222222222`) | `report_b_glucose.txt` (Fasting glucose 104 mg/dL, 2026-11-02) | Verify document facts → creates 1 `doctor_verified` glucose observation → `POST /runs` selecting the verified doc + latest systolic/diastolic/HR/glucose observations → `evidence.comparisons` shows systolic `146 → 158` (`delta: "12"`, `trust_basis: "self_reported"`) and glucose `98 → 104` (`trust_basis: "mixed"`) → draft cites those exact observation IDs with `(self-reported)` wording → doctor approves or edits |
-| **C — Unclear / unverified document** | `DEMO-C-001` (`33333333-…-333333333333`) | `report_c_ambiguous.txt` (`Report date: 03/11/2026`, `Value: 1O5`, no unit on value) | Upload PDF → `GET /extraction` / `readiness` shows `selectable: false` + real `VI-001`/`VI-002`/`VI-003`/`VI-005` → `POST /runs` → **`409 E_UNVERIFIED_FACT`**, zero runs/drafts/tasks → optional correction demo: doctor corrects date `2026-11-03` and value `105` / unit `mg/dL` via `POST /verify`, verifies `test_name` → re-run `POST /runs` with a **new** `Idempotency-Key` → proceeds normally |
+| **C — Unclear / unverified document** | `DEMO-C-001` (`33333333-…-333333333333`) | `report_c_ambiguous.txt` (`Report date: 03/11/2026`, `Value: 1O5`, no unit on value) | Upload PDF → P3 `GET /extraction` shows pending facts with confusable/ambiguous `quality_flags`; `GET readiness` shows `selectable: false` + `blocking_reasons: ["active_fact_unverified", "document_not_verified"]` → `POST /runs` → **`409 E_UNVERIFIED_FACT`**, zero runs/drafts/tasks → optional correction demo: doctor corrects date `2026-11-03` and value `105` / unit `mg/dL` via `POST /verify`, verifies `test_name` → re-run `POST /runs` with a **new** `Idempotency-Key` → proceeds normally |
+
+---
+
+## 5. Exact backend startup, seed and local model steps (verified on this branch)
+
+Requires Python 3.12 (`requires-python = ">=3.12,<3.13"`). Run from the repository root:
+
+```bash
+# 1) Install locked backend dependencies into an environment, e.g.:
+python -m venv .venv
+.venv/bin/pip install --require-hashes --no-deps -r requirements/requirements-dev.lock   # Windows: .venv\Scripts\pip
+.venv/bin/pip install --no-build-isolation --no-deps -e .
+
+# 2) Enable the isolated demo workflow in .env (password is NEVER committed):
+#    APP_ENV=local
+#    DEMO_MODE=true
+#    DEMO_WORKFLOW_ENABLED=true
+#    DEMO_WORKFLOW_DATABASE_URL=sqlite:///data/runtime/demo_workflow.db
+#    OLLAMA_BASE_URL=http://127.0.0.1:11434
+#    LLM_FALLBACK_ENABLED=true
+export DEMO_SEED_PASSWORD='<choose-a-local-demo-password>'
+
+# 3) Migrate + seed accounts + upload/extract/verify synthetic Cases A, B, C:
+PYTHONPATH=backend .venv/bin/python -m alembic -c backend/migrations/alembic.ini upgrade head
+PYTHONPATH=backend DEMO_MODE=true .venv/bin/python -m app.services.seed
+PYTHONPATH=backend .venv/bin/python scripts/python/setup_demo_workflow.py
+
+# 4) Optional local model (skip to use the honest deterministic template fallback):
+ollama pull qwen2.5:3b-instruct
+#    then set OLLAMA_MODEL=qwen2.5:3b-instruct in .env
+
+# 5) Single-process backend on loopback (Arena 10 Vite proxies /api -> 127.0.0.1:8000):
+PYTHONPATH=backend .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+- `setup_demo_workflow.py` is idempotent: re-running reuses identical uploads (`duplicate_reused: true`), creates zero duplicate facts or check-ins, and leaves Case C unverified.
+- Run uvicorn as **one process** (`--workers 1`, default). LangGraph checkpoints live in process memory; `awaiting_decision` runs re-seed `clinician_approval` from `data/runtime/demo_workflow.db` if the process restarts, but multi-worker concurrency is not supported.
+- `POST /api/v1/demo/reset` refuses with `409 E_DEMO_RESET_BLOCKED` once any run exists (accepted B5 guard). To start completely fresh, stop the server, remove `data/runtime/app.db`, `data/runtime/demo_workflow.db` and `data/runtime/uploads/`, and repeat step 3.
+- `GET /health` reports `ollama: "not_configured"` when `OLLAMA_MODEL` is unset, `"ok"` when `/api/tags` lists the exact tag, and `"unavailable"` otherwise — liveness stays `"ok"` as long as `app.db` is reachable.
