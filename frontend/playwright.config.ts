@@ -24,6 +24,7 @@ export default defineConfig({
   timeout: 30_000,
   use: {
     baseURL: `http://127.0.0.1:${PREVIEW_PORT}`,
+    launchOptions: { ...(process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE"] ? { executablePath: process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE"] } : {}), args: ["--no-sandbox"] },
     trace: "off",
     video: "off",
     screenshot: "off",

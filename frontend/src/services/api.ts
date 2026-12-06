@@ -1,5 +1,5 @@
 /** Live API contracts implemented by the backend at the starting baseline. */
-export interface User { id: string; username: string; display_name: string; role: 'doctor' | 'patient' | 'admin'; patient_id: string | null; timezone: string }
+export interface User { id: string; username: string; display_name: string; role: 'doctor' | 'patient' | 'demo_admin'; patient_id: string | null; timezone: string }
 export interface Session { access_token: string; user: User; expires_at: string }
 export interface Patient { id: string; display_name: string; external_ref: string; observation_count: number; document_count: number; open_review_item_count: number }
 export interface Observation { id: string; measure_type: string; value: number; unit: string; measured_at: string; source: string; trust_level: string; validation: string }
@@ -16,8 +16,9 @@ export async function request<T>(path: string, token?: string, init: RequestInit
   let response: Response;
   try { response = await fetch(path, { ...init, headers }); } catch { throw new ApiError(0, 'Could not reach the backend. Check that it is running.'); }
   if (!response.ok) {
+    if (response.status === 401 && token) window.dispatchEvent(new Event('demo-session-expired'));
     let detail = `Request failed (HTTP ${response.status}).`;
-    try { const body: unknown = await response.json(); if (body && typeof body === 'object') { const b = body as { detail?: unknown; error?: { message?: string; detail?: string; code?: string } }; if (typeof b.detail === 'string') detail = b.detail; else if (b.error) detail = [b.error.code, b.error.message || b.error.detail].filter(Boolean).join(': ') || detail; } } catch { /* retain HTTP status */ }
+    try { const body: unknown = await response.json(); if (body && typeof body === 'object') { const b = body as { code?: string; detail?: unknown; details?: { reason?: string }[]; error?: { message?: string; detail?: string; code?: string } }; if (typeof b.detail === 'string') detail = [b.code, b.detail, ...(b.details || []).map(d => d.reason).filter(Boolean)].filter(Boolean).join(': '); else if (b.error) detail = [b.error.code, b.error.message || b.error.detail].filter(Boolean).join(': ') || detail; } } catch { /* retain HTTP status */ }
     throw new ApiError(response.status, `${detail} (HTTP ${response.status})`);
   }
   if (response.status === 204) return undefined as T;
@@ -37,5 +38,5 @@ export const api = {
   extraction: (t: string, documentId: string) => request<Extraction>(`/api/v1/documents/${id(documentId)}/extraction`, t),
   text: (t: string, documentId: string) => request<{ source_truth_notice: string; pages: { page_index: number; text: string; extractor: string }[] }>(`/api/v1/documents/${id(documentId)}/text`, t),
   verify: (t: string, documentId: string, body: VerifyInput) => request<unknown>(`/api/v1/documents/${id(documentId)}/verify`, t, json(body)),
-  file: async (t: string, documentId: string) => { const response = await fetch(`/api/v1/documents/${id(documentId)}/file`, { headers: { Authorization: `Bearer ${t}` } }); if (!response.ok) throw new ApiError(response.status, `Source file unavailable (HTTP ${response.status}).`); return response.blob(); },
+  file: async (t: string, documentId: string) => { const response = await fetch(`/api/v1/documents/${id(documentId)}/file`, { headers: { Authorization: `Bearer ${t}` } }); if (!response.ok) { if (response.status === 401) window.dispatchEvent(new Event('demo-session-expired')); throw new ApiError(response.status, `Source file unavailable (HTTP ${response.status}).`); } return response.blob(); },
 };

@@ -1,15 +1,36 @@
 import { expect, test } from '@playwright/test';
 
-// Network fixtures exercise the browser UI only, not the running backend.
-test('synthetic doctor login and pending workflow', async ({ page }) => {
-  await page.route('**/api/v1/auth/login', route => route.fulfill({json: {access_token:'synthetic-fixture', expires_at:'2030-01-01T00:00:00Z', user:{id:'demo',username:'doctor',display_name:'Demo Doctor',role:'doctor',patient_id:null,timezone:'UTC'}}}));
+test('disabled workflow is reported honestly (synthetic network fixtures)', async ({ page }) => {
+  await page.route('**/api/v1/auth/login', route => route.fulfill({json: {access_token:'fixture', expires_at:'2030-01-01T00:00:00Z', user:{id:'demo',username:'doctor',display_name:'Demo Doctor',role:'doctor',patient_id:null,timezone:'UTC'}}}));
   await page.route('**/api/v1/doctor/patients', route => route.fulfill({json:{items:[],next_cursor:null}}));
-  await page.goto('/');
-  await expect(page.getByText('Not for clinical use.')).toBeVisible();
-  await page.getByLabel('Username').fill('doctor');
-  await page.getByLabel('Password').fill('synthetic-password');
-  await page.getByRole('button',{name:'Sign in'}).click();
-  await expect(page.getByText('Welcome back, Demo Doctor')).toBeVisible();
-  await page.getByRole('button',{name:/Agent workflow/}).click();
-  await expect(page.getByText('Agent workflow is unavailable')).toBeVisible();
+  await page.route('**/api/v1/demo/workflow/status', route => route.fulfill({status:404,json:{detail:'Not found'}}));
+  await page.goto('/'); await expect(page.getByText('Not for clinical use.')).toBeVisible();
+  await page.getByLabel('Username').fill('doctor'); await page.getByLabel('Password').fill('synthetic-password'); await page.getByRole('button',{name:'Sign in'}).click();
+  await expect(page.getByText('Welcome back, Demo Doctor')).toBeVisible(); await page.getByRole('button',{name:/Agent workflow/}).click();
+  await expect(page.getByText(/Workflow API unavailable/)).toBeVisible();
+});
+
+test('real backend: doctor executes, approves and patient sees persisted follow-up', async ({page}) => {
+  const password = process.env['DEMO_E2E_PASSWORD']; test.skip(!password,'Set DEMO_E2E_PASSWORD and run an enabled, seeded synthetic backend to execute live integration.');
+  await page.goto('/'); await page.getByLabel('Username').fill('demo_doctor'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click();
+  await page.getByRole('button',{name:'Patients',exact:true}).click(); await page.getByRole('button',{name:/Demo Patient A/}).click(); await page.getByRole('button',{name:/Agent workflow/}).click();
+  await expect(page.getByText(/review rules not activated/)).toBeVisible();
+  const verified = page.getByRole('checkbox',{name:/report_a_clean.pdf.*verified/}); await verified.check();
+  await page.getByRole('button',{name:'Create and execute run →'}).click(); await expect(page.getByRole('heading',{name:'Grounded draft'})).toBeVisible();
+  await expect(page.getByText(/Provider:.*deterministic_fallback/)).toBeVisible(); await expect(page.getByRole('heading',{name:'Observation comparisons'})).toBeVisible(); await expect(page.getByRole('heading',{name:'Actual execution trace'})).toBeVisible();
+  await page.getByRole('button',{name:'Record doctor decision'}).click(); await expect(page.getByText('Doctor-approved final summary')).toBeVisible();
+  await page.getByRole('button',{name:'Sign out'}).click(); await page.getByLabel('Username').fill('demo_patient_a'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click();
+  await page.getByRole('button',{name:/Follow-up tasks/}).click(); await expect(page.getByRole('heading',{name:'Approved follow-up summaries'})).toBeVisible(); await expect(page.getByText('approved_grounded_draft').first()).toBeVisible();
+  const complete = page.getByRole('button',{name:'Mark completed'}).first(); await complete.click(); await expect(page.locator('.status').filter({hasText:'completed'}).first()).toBeVisible(); await page.reload(); await page.getByLabel('Username').fill('demo_patient_a'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click(); await page.getByRole('button',{name:'Follow-up tasks'}).click(); await expect(page.locator('.status').filter({hasText:'completed'}).first()).toBeVisible(); await expect(page.getByText('approved_grounded_draft').first()).toBeVisible();
+});
+
+
+test('real backend: changed case edit and blocked case readiness', async ({page}) => {
+  const password=process.env['DEMO_E2E_PASSWORD']; test.skip(!password,'Requires isolated seeded backend and demo password.');
+  await page.goto('/'); await page.getByLabel('Username').fill('demo_doctor'); await page.getByLabel('Password').fill(password!); await page.getByRole('button',{name:'Sign in'}).click();
+  await page.getByRole('button',{name:'Patients',exact:true}).click(); await page.getByRole('button',{name:/Demo Patient B/}).click(); await page.getByRole('button',{name:'Agent workflow'}).click();
+  await page.getByRole('checkbox',{name:/report_b_glucose.pdf.*verified/}).check(); await page.getByRole('button',{name:'Create and execute run →'}).click();
+  await expect(page.getByText('deterministic_fallback').first()).toBeVisible(); await expect(page.getByRole('cell',{name:'146',exact:false}).first()).toBeVisible();
+  await page.getByRole('combobox',{name:'Decision',exact:true}).selectOption('edit'); await page.getByLabel('Edited summary').fill('Synthetic demonstration summary reviewed and edited by the doctor.'); await page.getByRole('button',{name:'Record doctor decision'}).click(); await expect(page.getByText('Doctor-approved final summary')).toBeVisible();
+  await page.getByLabel('Selected patient').selectOption({label:'Demo Patient C (Nour) · DEMO-C-001'}); await expect(page.getByText(/Not selectable:.*active_fact_unverified/)).toBeVisible(); await expect(page.getByRole('button',{name:'Create and execute run →'})).toBeDisabled();
 });
