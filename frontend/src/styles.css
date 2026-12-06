@@ -2,3 +2,4 @@
 
 .chart{margin:15px 0 25px;background:#f8fbf9;padding:15px;border-radius:8px}.chart label{max-width:250px}.chart svg{width:100%;height:120px;border-bottom:1px solid #dbe9e1}.chart p{font-size:11px}
 textarea{width:100%;min-height:140px;resize:vertical;border:1px solid #dce7e1;border-radius:7px;padding:11px;margin:8px 0 15px;font:inherit}.choice{padding:12px 0;border-bottom:1px solid #edf2ef}.choice input{margin:0}.citations{font-size:11px;color:#60776b;overflow-wrap:anywhere;padding-left:20px}.card details{padding:10px 0;border-bottom:1px solid #edf2ef}.card summary{cursor:pointer;color:#367b62;font-weight:700;font-size:12px}.summary-text{white-space:pre-wrap;color:#2e493b!important}
+.rule-counts{display:flex;gap:7px;flex-wrap:wrap;margin:15px 0}.review-panel a{color:#24765d;overflow-wrap:anywhere}

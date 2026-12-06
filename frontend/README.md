@@ -1,10 +1,25 @@
-# Academic demo frontend
+# Functional V1 — Windows demonstration guide
 
-Synthetic data only. Not for clinical use. This isolated candidate is not Phase 5–8 acceptance. Backend authorization remains authoritative. No external messaging is implemented.
+**ACADEMIC / SYNTHETIC DATA ONLY — NOT FOR CLINICAL USE.** No real patient data, diagnosis, medical advice, risk assessment or external messaging. This is a local demonstration, not acceptance of the general runtime policy or later project phases.
 
-## PowerShell startup (repository root, Python 3.12 and Node 22)
+## 1. Fresh isolated clone
 
-Choose a local throwaway password interactively; never commit credentials. The default paths are isolated synthetic local runtime files. Do not run reset against an existing populated environment; workflow history blocks reset.
+Install Git, Python **3.12**, Node.js **22** (22.12+), and ensure the existing Ollama installation is running. In PowerShell, in a directory where `AI-Doctor-FollowUp-V1` does not already exist:
+
+```powershell
+git clone --branch arena/014310d1-ai-doctor-followup-agent --single-branch https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent.git AI-Doctor-FollowUp-V1
+cd AI-Doctor-FollowUp-V1
+git rev-parse HEAD
+py -3.12 --version
+node --version
+ollama list
+```
+
+Confirm the checked-out HEAD against the final PR #57 delivery comment. `ollama list` should include the owner's existing `llama3.1:8b`; no model download is required. Start Ollama using the installed Windows app if it is not already running. This separate clone keeps its synthetic runtime databases separate from existing installations; none of the commands below deletes a database.
+
+## 2. Install, configure and initialize
+
+Run from the clone root in PowerShell. Choose a local throwaway demo password interactively and use it only for this demonstration; do not commit or share it. These environment settings apply to this PowerShell session and the backend launched from it.
 
 ```powershell
 py -3.12 -m venv .venv
@@ -14,6 +29,9 @@ $env:PYTHONPATH = 'backend'
 $env:APP_ENV = 'local'
 $env:DEMO_MODE = 'true'
 $env:DEMO_WORKFLOW_ENABLED = 'true'
+$env:OLLAMA_MODEL = 'llama3.1:8b'
+$env:OLLAMA_BASE_URL = 'http://127.0.0.1:11434'
+$env:OLLAMA_TIMEOUT_SECONDS = '180'
 $env:LLM_FALLBACK_ENABLED = 'true'
 $secure = Read-Host 'Choose local synthetic demo password' -AsSecureString
 $env:DEMO_SEED_PASSWORD = [System.Net.NetworkCredential]::new('', $secure).Password
@@ -23,7 +41,9 @@ $env:DEMO_SEED_PASSWORD = [System.Net.NetworkCredential]::new('', $secure).Passw
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-In a second PowerShell window:
+`OLLAMA_TIMEOUT_SECONDS` defaults to 45 and accepts **1–180 seconds per attempt** (`backend/app/core/config.py`). We suggest 180 for the reported 4.12 tokens/s: the project can request up to 800 tokens, which could take about 194 seconds at that rate before prompt overhead. Thus even the maximum may time out; actual project inference with `llama3.1:8b` still needs owner-machine verification. Retries/repair can extend the wait beyond one timeout. If the model is unavailable, times out or fails validation, the enabled fallback is explicitly labelled; it is not model inference. To use fallback intentionally, leave `OLLAMA_MODEL` unset in the backend session.
+
+In a **second** PowerShell window, from the clone root:
 
 ```powershell
 cd frontend
@@ -31,12 +51,20 @@ npm ci --no-audit --no-fund
 npm run dev
 ```
 
-Open the Vite URL. The server and preview proxy `/api` to the loopback backend; `VITE_BACKEND_ORIGIN` may override the server-side target. Vite binds all interfaces for Arena previews: use only on a trusted demo network. Browser requests use relative URLs. Login as `demo_doctor` or `demo_patient_a`, `demo_patient_b`, `demo_patient_c` with the chosen password. Sessions are memory-only. Setup creates verified A/B and unverified C documents. Choose a patient, inspect Documents, then open Agent workflow to select a ready document and run. Review evidence and submit a doctor decision before any summary/task is finalized. Patient tasks and approved summaries are under Follow-up tasks.
+Open the local Vite URL shown (normally `http://localhost:5173`). `/api` is proxied to the loopback backend. Vite binds all interfaces for preview compatibility; use only on a trusted network. Keep both windows open; stop each with Ctrl+C.
 
-## Scope and limitations
+## 3. Demonstration
 
-Runs execute the exact mounted `/api/v1/demo/workflow/*` API. Provider and policy labels come from backend status and run responses. Default fallback is deterministic, not model inference. DR review rules are unapproved and not executed in the included backend revision. No clinical interpretation or advice is produced. See `docs/demo/ARENA_10_API_HANDOFF.md` for exact contracts, source constraints and lifecycle limitations. Single-process execution only; checkpoints are in process memory and recovery is bounded by backend design. Patient upload is self-only; scoped listing replaces manual document IDs. The repository's existing API and server enforce authorization, verification, idempotency and scope.
+All accounts share the password you chose above: `demo_doctor`, `demo_patient_a`, `demo_patient_b`, `demo_patient_c`. `demo_doctor_unassigned` is available to demonstrate scope denial; `demo_admin` is the demo administrator, not a clinician view.
 
-## Verification
+1. Sign in as `demo_doctor`. Choose a patient under **Patients**. Under **Documents**, inspect scoped reports and their verification; under **Agent workflow**, select the verified report and the server-suggested observations. Create a run.
+2. **A — stable:** `DEMO-A-001`, `report_a_clean.pdf`: the separate demo review executes with zero prompts. Inspect comparison, trace, cited draft and actual provider. Approve to create an in-app task.
+3. **B — changed:** `DEMO-B-001`, `report_b_glucose.pdf`: the separate demo review shows one `DR-005`, 12 mmHg, self-reported. Inspect evidence and edit/approve or reject. These arbitrary demo parameters are not medical thresholds.
+4. **C — unverified:** `DEMO-C-001`: readiness blocks selection; no run, review, draft or task is fabricated. A doctor may inspect the extraction and verification issues.
+5. Sign out, sign in as the corresponding patient, open **Follow-up tasks**, inspect the approved summary and complete an open task. A browser reload requires sign-in again; saved approved summaries/tasks remain on the backend.
 
-`npm run typecheck`, `npm run lint`, `npm test`, `npm run build`. `npm run test:e2e` runs a fixture-based browser check; setting `DEMO_E2E_PASSWORD` additionally enables the real-backend test and **writes a run, approval and task** to the synthetic backend. Playwright Chromium must be installed. `PLAYWRIGHT_CHROMIUM_EXECUTABLE` optionally selects an existing Chromium binary. Test only against an isolated synthetic database. CI does not run this live test by default.
+## 4. Verification and troubleshooting
+
+Check `http://127.0.0.1:8000/health`, the backend terminal and the UI's actual provider, fallback banner and review execution status. Model availability or a successful simple Ollama request does not prove this project's grounded inference succeeded. If startup fails, check Python/Node versions, ports 8000/5173, the three demo-enablement environment variables and the chosen seed password. Setup is idempotent for its synthetic fixtures. Existing workflow history can block demo reset; use another fresh clone rather than deleting data. No real credentials or records belong in the clone.
+
+The approved synthetic review is a **separate read-only demo evaluation**: legacy general `policy_status=unapproved` and `rules_executed=false` remain truthful. DR-006 denies evaluation; no standalone review-item records are written. One backend worker only; checkpoints are in memory and recovery is bounded. Backend authorization and the server's `allowed_actions` remain authoritative. Optional frontend checks: `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`. `npm run test:e2e` needs Playwright Chromium; with `DEMO_E2E_PASSWORD` it writes real demo runs/tasks, so use only a disposable synthetic database.
