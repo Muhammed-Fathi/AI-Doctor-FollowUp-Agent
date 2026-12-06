@@ -49,13 +49,21 @@ OCR_IMPORTS = ("pypdf", "pypdfium2", "pytesseract", "PIL")
 #: that imports an OCR library fails, whatever it is called.
 OCR_ALLOWED_PREFIX = BACKEND_APP / "services" / "documents"
 
+#: The single module allowed to import ``langgraph`` (owner emergency academic
+#: demo authorization, PR #49 comment 7453560982; ``PHASE_PROGRESS.md``
+#: 2026-12-06). Path-scoped exactly like ``OCR_ALLOWED_PREFIX``: any other file
+#: importing ``langgraph`` fails, and every egress/model-SDK library in
+#: ``FORBIDDEN_IMPORTS`` (``ollama``, ``requests``, ``httpx``, ``aiohttp``,
+#: ``smtplib``, ``sendgrid``, ``twilio``) stays banned everywhere, including here.
+LANGGRAPH_ALLOWED_FILE = BACKEND_APP / "agents" / "demo_graph.py"
+
 
 def _python_sources() -> list[Path]:
     return sorted(path for path in BACKEND_APP.rglob("*.py") if "__pycache__" not in path.parts)
 
 
 def test_backend_has_no_forbidden_imports() -> None:
-    """No agent, model-runtime or egress library is imported anywhere in the app.
+    """No egress/model SDK anywhere; ``langgraph`` only in ``agents/demo_graph.py``.
 
     OCR/PDF libraries are checked separately by
     :func:`test_ocr_imports_are_confined_to_the_authorized_extraction_package`.
@@ -64,6 +72,8 @@ def test_backend_has_no_forbidden_imports() -> None:
     for path in _python_sources():
         text = path.read_text(encoding="utf-8")
         for module in FORBIDDEN_IMPORTS:
+            if module == "langgraph" and path == LANGGRAPH_ALLOWED_FILE:
+                continue
             for pattern in (f"import {module}", f"from {module}"):
                 if pattern in text:
                     offenders.append(f"{path.relative_to(REPO_ROOT)} -> {module}")
