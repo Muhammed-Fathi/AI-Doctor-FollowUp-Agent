@@ -2182,3 +2182,7 @@ Before changes, verified live owner decision [OWNER-AUTHORIZE-P5-S2-B2-OMISSION-
 ### 2026-12-06 — B2 omission R1 tested; hosted and owner verification pending
 
 The existing API-chain test now exercises the unpatched production limit after a scoped old-limit comparison and checks exact persistence, replay, bridge and P3-ledger behavior. The complete entry and R1 node inventories matched; D-09 handoff was appended with the separately owner-authorized 1668 / 443 collection pairing. Supplementary full backend: 1664 passed, 4 skipped; final supported Python 3.12 hosted CI and owner Windows verification remain required. `B2_OMISSION_ALIGNMENT=CANDIDATE_REVIEW_REQUIRED`; general projection refusal and P3 representability remain OPEN; P5 IN_REVIEW_NOT_ACCEPTED.
+
+### 2026-12-06 — owner accepts B2 omission alignment pending integration
+
+Before the final phase-report append, verified live [OWNER-ACCEPT-P5-S2-B2-OMISSION-ALIGNMENT](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7452380127). The owner accepts the bounded omission-capacity alignment, R1 regression correction and D-09 reconciliation at tested HEAD `bbcbcfabe7039f5007f3115e2909cedcbcf771e4`, tree `9c488ab5e7b5454f220799d951f4073311f77e20`, pending independent review of this documentation continuation and owner-controlled integration. Older readers reject lists above 20; no checkpoint compatibility, silent conversion, runtime activation or Phase 5 acceptance is claimed. General projection refusal and P3 representability remain open.
