@@ -701,6 +701,43 @@ def test_m05_document_and_omission_caps() -> None:
         _manifest(document_ids=[*docs, DOC_B], documents=[_document(d) for d in [*docs, DOC_B]])
     with pytest.raises(ValidationError):
         _manifest(omission_document_ids=[*docs, DOC_B], omissions=[])
+    ids = [f"b1000000-0000-4000-8000-{i:012d}" for i in range(29)]
+    omissions = [
+        S.SelectedOmissionRef(
+            document_id=doc_id,
+            vi002_issue_id=f"b2000000-0000-4000-8000-{i:012d}",
+            reason_code="selected_separate_recovery_source",
+            doctor_id=DOCTOR,
+            source_sha256="a" * 64,
+        )
+        for i, doc_id in enumerate(ids)
+    ]
+    for count in (20, 21, 28):
+        manifest = _manifest(omission_document_ids=ids[:count], omissions=omissions[:count])
+        assert manifest.omissions == omissions[:count]
+        assert manifest.omission_document_ids == ids[:count]
+        assert S.SelectedSourceManifest.model_validate_json(manifest.model_dump_json()) == manifest
+        assert manifest.selection_fingerprint == manifest.compute_fingerprint()
+    with pytest.raises(ValidationError):
+        _manifest(omission_document_ids=ids, omissions=omissions)
+    # Canonical digest measured against accepted main for identical 20 members.
+    legacy = S.SelectedSourceManifest.build(
+        omission_document_ids=ids[:20],
+        omissions=[
+            {
+                "document_id": doc_id,
+                "vi002_issue_id": f"b2000000-0000-4000-8000-{i:012d}",
+                "reason_code": "selected_separate_recovery_source",
+                "doctor_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                "source_sha256": "a" * 64,
+            }
+            for i, doc_id in enumerate(ids[:20])
+        ],
+    )
+    assert (
+        legacy.selection_fingerprint
+        == "68558f11af6f711121fae8bab7c038c46e6bec94cb878e884c38ee736279d6d5"
+    )
 
 
 def test_m05_observation_manifest_cap_is_the_f0_maximum() -> None:
@@ -3755,7 +3792,7 @@ def test_b2_unrelated_state_bounds_are_unchanged() -> None:
     assert S.MAX_FACTS == 40
     assert S.MAX_SELECTED_DOCUMENTS == 5
     assert S.MAX_MANIFEST_OBSERVATIONS == 20
-    assert S.MAX_MANIFEST_OMISSIONS == 20
+    assert S.MAX_MANIFEST_OMISSIONS == 28
     assert S.MAX_HISTORY_OBSERVATIONS == 100
     assert S.MAX_SELECTED_CURRENT == 6
     assert S.MAX_OBSERVATIONS == 106
@@ -3771,8 +3808,8 @@ def test_b2_unrelated_state_bounds_are_unchanged() -> None:
     assert max_length(S.GateIssueRef, "fact_ids") == 40
     assert max_length(S.GateEvaluationRef, "historical_excluded_vi002_ids") == 40
     assert max_length(S.EvaluableEvidenceRef, "historical_excluded_vi002_ids") == 40
-    assert max_length(S.SelectedSourceManifest, "omissions") == 20
-    assert max_length(S.SelectedSourceManifest, "omission_document_ids") == 20
+    assert max_length(S.SelectedSourceManifest, "omissions") == 28
+    assert max_length(S.SelectedSourceManifest, "omission_document_ids") == 28
     assert max_length(S.SelectedSourceManifest, "observation_ids") == 20
     assert max_length(S.SelectedSourceManifest, "document_ids") == 5
     assert max_length(S.EvaluableEvidenceRef, "selected_observation_ids") == 6

@@ -1007,3 +1007,492 @@ def test_b1_selected_fact_overflow_without_blocking_overflow_keeps_receipt(
     assert receipt.blocking_fact_count == 0
     assert receipt.issues and all(not issue.fact_ids for issue in receipt.issues)
     assert _gate(engine, doctor, run_id, tmp_path) == replace(receipt, replayed=True)
+
+
+@pytest.mark.parametrize("omission_count", [0, 9, 19, 20, 21, 28, 29])
+def test_omission_capacity_api_produced_recovery_chains(
+    engine, tmp_path, monkeypatch, omission_count: int
+) -> None:
+    """Real synthetic P3 → P4 → F0/F1/F2; no graph or clinical execution."""
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    import app.agents.state as state
+    import app.services.p5_run_gate as gate_module
+    from app.api.v1.auth.dependencies import current_time
+    from app.core.config import Settings, get_settings
+    from app.db.models import AuditEvent, RunSelectedDocument, RunSourceOmission
+    from app.db.session import get_db_session
+    from app.main import create_app
+    from app.services.accounts import issue_session
+    from app.services.p4_recovery_selection_candidate import inspect_offline_recovery_selection
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts" / "python"))
+    fixtures = importlib.import_module("generate_p3_fixtures")
+    settings = Settings(
+        app_env="test",
+        database_url=str(engine.url),
+        upload_dir=str(tmp_path / "uploads"),
+        tesseract_cmd="",
+        demo_mode=False,
+    )
+    with Session(engine, autoflush=False, expire_on_commit=False) as api_db:
+        seed_demo_data(
+            api_db, password="-".join(("synthetic", "api", "fixture")), now=CLOCK, iterations=1000
+        )
+        api_db.commit()
+        patient = api_db.execute(
+            select(Patient).where(Patient.external_ref == "DEMO-A-001")
+        ).scalar_one()
+        user = api_db.execute(select(User).where(User.username == "demo_doctor")).scalar_one()
+        patient_user = api_db.execute(
+            select(User).where(User.username == "demo_patient_a")
+        ).scalar_one()
+        patient_token, _ = issue_session(api_db, user=patient_user, now=CLOCK, ttl_minutes=60)
+        doctor_token, doctor_session = issue_session(api_db, user=user, now=CLOCK, ttl_minutes=60)
+        api_db.commit()
+        principal = Principal(
+            user_id=user.id,
+            username=user.username,
+            display_name=user.display_name,
+            role=Role(user.role),
+            patient_id=user.patient_id,
+            session_id=doctor_session.id,
+        )
+        patient_id = patient.id
+        app = create_app(settings)
+        app.dependency_overrides[get_settings] = lambda: settings
+        app.dependency_overrides[current_time] = lambda: CLOCK
+
+        def db_override():
+            try:
+                yield api_db
+                api_db.commit()
+            except Exception:
+                api_db.rollback()
+                raise
+
+        app.dependency_overrides[get_db_session] = db_override
+        ph = {"Authorization": f"Bearer {patient_token}"}
+        dh = {"Authorization": f"Bearer {doctor_token}"}
+        selected = []
+        omitted = []
+        counts = (
+            [9]
+            if omission_count == 9
+            else [8, 7, 7, 7]
+            if omission_count == 29
+            else [7, 7, 7, 7]
+            if omission_count == 28
+            else [min(8, omission_count - i) for i in range(0, omission_count, 8)] or [0]
+        )
+        with TestClient(app) as client:
+            for chain, length in enumerate(counts):
+                parent = None
+                for index in range(length + 1):
+                    payload = fixtures.build_pdf(
+                        [
+                            [
+                                "SYNTHETIC DEMO DATA - NOT A REAL MEDICAL RECORD",
+                                f"Demo Patient A            Ref: DEMO-A-001            Report date: 2026-10-{10 + chain:02d}",
+                                f"Test: Fasting glucose     Value: {200 + omission_count * 10 + chain * 20 + index} mg/dL",
+                                "Reference range: 70 - 99 mg/dL",
+                            ]
+                        ]
+                    )
+                    response = client.post(
+                        "/api/v1/documents/upload",
+                        headers=ph,
+                        files={
+                            "file": (f"synthetic-{chain}-{index}.pdf", payload, "application/pdf")
+                        },
+                        data={"recovery_of": parent} if parent else None,
+                    )
+                    assert response.status_code == 202, response.text
+                    doc_id = response.json()["document_id"]
+                    response = client.get(f"/api/v1/documents/{doc_id}/extraction", headers=dh)
+                    assert response.status_code == 200, response.text
+                    facts = response.json()["facts"]
+                    if index < length:
+                        value = next(f for f in facts if f["field_name"] == "value")
+                        response = client.post(
+                            f"/api/v1/documents/{doc_id}/verify",
+                            headers=dh,
+                            json={
+                                "fact_id": value["fact_id"],
+                                "decision": "rejected",
+                                "reason": "synthetic fixture rejection",
+                            },
+                        )
+                        assert response.status_code == 200, response.text
+                        omitted.append(doc_id)
+                        parent = doc_id
+                    else:
+                        for fact in facts:
+                            response = client.post(
+                                f"/api/v1/documents/{doc_id}/verify",
+                                headers=dh,
+                                json={"fact_id": fact["fact_id"], "decision": "verified"},
+                            )
+                            assert response.status_code == 200, response.text
+                        selected.append(doc_id)
+        issues = (
+            api_db.execute(
+                select(VerificationIssue).where(
+                    VerificationIssue.document_id.in_(omitted),
+                    VerificationIssue.issue_type == "VI-002",
+                    VerificationIssue.state == "open",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        issue_by_doc = {i.document_id: i.id for i in issues}
+        assert len(issue_by_doc) == omission_count
+        api_db.rollback()
+        proposals = tuple(CandidateDoctorOmission(doc_id, REASON) for doc_id in omitted)
+        with Session(engine) as db:
+            if omission_count in (9, 29):
+                if omission_count == 29:
+                    with pytest.raises(ApiError, match="Recovery lineage too large"):
+                        inspect_offline_recovery_selection(
+                            db,
+                            principal=principal,
+                            patient_id=patient_id,
+                            selected_document_ids=tuple(selected),
+                            omission_proposals=proposals,
+                            as_of_utc=CLOCK,
+                        )
+                else:
+                    inspection = inspect_offline_recovery_selection(
+                        db,
+                        principal=principal,
+                        patient_id=patient_id,
+                        selected_document_ids=tuple(selected),
+                        omission_proposals=proposals,
+                        as_of_utc=CLOCK,
+                    )
+                    assert "recovery_chain_too_deep" in {b.reason_code for b in inspection.blockers}
+                db.rollback()
+                with pytest.raises(ApiError) as refusal:
+                    create_run_foundation(
+                        db,
+                        principal=principal,
+                        patient_id=patient_id,
+                        document_ids=tuple(selected),
+                        observation_ids=(),
+                        omissions=proposals,
+                        client_request_id=f"refused-omissions-{omission_count}",
+                        as_of_utc=CLOCK,
+                        auth_clock=lambda: AUTH_CLOCK,
+                    )
+                assert refusal.value.status_code == (400 if omission_count == 29 else 409)
+                assert not db.in_transaction()
+                assert db.scalar(select(func.count()).select_from(WorkflowRun)) == 0
+                assert db.scalar(select(func.count()).select_from(RunSourceOmission)) == 0
+                assert db.scalar(select(func.count()).select_from(RunGateEvaluation)) == 0
+                db.rollback()
+                return
+            inspected = inspect_offline_recovery_selection(
+                db,
+                principal=principal,
+                patient_id=patient_id,
+                selected_document_ids=tuple(selected),
+                omission_proposals=proposals,
+                as_of_utc=CLOCK,
+            )
+            assert inspected.offline_selection_shape_valid, inspected.blockers
+            db.rollback()
+            receipt = create_run_foundation(
+                db,
+                principal=principal,
+                patient_id=patient_id,
+                document_ids=tuple(selected),
+                observation_ids=(),
+                omissions=proposals,
+                client_request_id=f"omission-capacity-{omission_count}",
+                as_of_utc=CLOCK,
+                auth_clock=lambda: AUTH_CLOCK,
+            )
+            assert db.in_transaction()
+            db.commit()
+            saved = (
+                db.execute(
+                    select(RunSourceOmission)
+                    .where(RunSourceOmission.workflow_run_id == receipt.run_id)
+                    .order_by(RunSourceOmission.document_id)
+                )
+                .scalars()
+                .all()
+            )
+            docs = (
+                db.execute(
+                    select(RunSelectedDocument)
+                    .where(RunSelectedDocument.workflow_run_id == receipt.run_id)
+                    .order_by(RunSelectedDocument.document_id)
+                )
+                .scalars()
+                .all()
+            )
+            assert (
+                tuple(row.document_id for row in saved)
+                == tuple(sorted(omitted))
+                == receipt.omission_document_ids
+            )
+            for row in saved:
+                original = db.get(Document, row.document_id)
+                assert row.vi002_issue_id == issue_by_doc[row.document_id]
+                assert row.doctor_id == principal.user_id
+                assert row.source_sha256 == original.sha256
+                assert row.reason_code == REASON
+            manifest = state.SelectedSourceManifest.build(
+                document_ids=[d.document_id for d in docs],
+                documents=[
+                    {
+                        "document_id": d.document_id,
+                        "source_sha256": d.source_sha256,
+                        "source_status": d.source_status,
+                    }
+                    for d in docs
+                ],
+                omission_document_ids=[r.document_id for r in saved],
+                omissions=[
+                    {
+                        "document_id": r.document_id,
+                        "vi002_issue_id": r.vi002_issue_id,
+                        "doctor_id": r.doctor_id,
+                        "source_sha256": r.source_sha256,
+                        "reason_code": r.reason_code,
+                    }
+                    for r in saved
+                ],
+            )
+            assert (
+                state.SelectedSourceManifest.model_validate_json(manifest.model_dump_json())
+                == manifest
+            )
+            assert manifest.selection_fingerprint == manifest.compute_fingerprint()
+            db.rollback()
+
+            # Snapshot the committed F0 selection and P3 ledger before either F1 path.
+            def persisted_sources():
+                run_row = db.execute(
+                    select(
+                        WorkflowRun.id,
+                        WorkflowRun.patient_id,
+                        WorkflowRun.doctor_id,
+                        WorkflowRun.status,
+                        WorkflowRun.idempotency_key,
+                    ).where(WorkflowRun.id == receipt.run_id)
+                ).one()
+                omission_rows = db.execute(
+                    select(
+                        RunSourceOmission.id,
+                        RunSourceOmission.document_id,
+                        RunSourceOmission.vi002_issue_id,
+                        RunSourceOmission.doctor_id,
+                        RunSourceOmission.source_sha256,
+                        RunSourceOmission.reason_code,
+                        RunSourceOmission.created_at,
+                    )
+                    .where(RunSourceOmission.workflow_run_id == receipt.run_id)
+                    .order_by(RunSourceOmission.document_id)
+                ).all()
+                return run_row, omission_rows
+
+            def issue_ledger():
+                return db.execute(
+                    select(
+                        VerificationIssue.id,
+                        VerificationIssue.document_id,
+                        VerificationIssue.issue_type,
+                        VerificationIssue.reason_code,
+                        VerificationIssue.fact_ids,
+                        VerificationIssue.blocking,
+                        VerificationIssue.message,
+                        VerificationIssue.state,
+                        VerificationIssue.created_at,
+                    )
+                    .where(VerificationIssue.id.in_(issue_by_doc.values()))
+                    .order_by(VerificationIssue.id)
+                ).all()
+
+            def gate_counts():
+                return (
+                    db.scalar(
+                        select(func.count())
+                        .select_from(RunGateEvaluation)
+                        .where(RunGateEvaluation.workflow_run_id == receipt.run_id)
+                    ),
+                    db.scalar(select(func.count()).select_from(RunGateBlocker)),
+                    db.scalar(
+                        select(func.count())
+                        .select_from(AuditEvent)
+                        .where(
+                            AuditEvent.workflow_run_id == receipt.run_id,
+                            AuditEvent.event_type == "workflow.gate.evaluated",
+                        )
+                    ),
+                )
+
+            sources_before = persisted_sources()
+            issues_before = issue_ledger()
+            assert len(issues_before) == omission_count
+            assert gate_counts() == (0, 0, 0)
+            db.rollback()
+            # Only the historical predicate is patched; the corrected path below
+            # must exercise the actual production constant after context exit.
+            assert gate_module.MAX_GATE_OMISSIONS == 28
+            with monkeypatch.context() as old_limit:
+                old_limit.setattr(gate_module, "MAX_GATE_OMISSIONS", 20)
+                if omission_count > 20:
+                    with pytest.raises(ApiError, match="Run manifest is invalid") as err:
+                        evaluate_run_verification_gate(
+                            db,
+                            principal=principal,
+                            run_id=receipt.run_id,
+                            validation_clock=CLOCK,
+                            upload_root=str(tmp_path / "uploads"),
+                        )
+                    assert err.value.status_code == 409
+                    assert err.value.code == ErrorCode.VALIDATION
+                    assert not db.in_transaction()
+                    assert gate_counts() == (0, 0, 0)
+                    assert persisted_sources() == sources_before
+                    assert issue_ledger() == issues_before
+                    db.rollback()
+                else:
+                    before = evaluate_run_verification_gate(
+                        db,
+                        principal=principal,
+                        run_id=receipt.run_id,
+                        validation_clock=CLOCK,
+                        upload_root=str(tmp_path / "uploads"),
+                    )
+                    assert isinstance(before, RunGateReceipt) and before.decision == "proceed"
+            assert gate_module.MAX_GATE_OMISSIONS == 28
+            gate = evaluate_run_verification_gate(
+                db,
+                principal=principal,
+                run_id=receipt.run_id,
+                validation_clock=CLOCK,
+                upload_root=str(tmp_path / "uploads"),
+            )
+            assert isinstance(gate, RunGateReceipt) and gate.decision == "proceed"
+            assert gate.historical_excluded_vi002_ids == tuple(sorted(issue_by_doc.values()))
+            assert gate_counts() == (1, 0, 1)
+            persisted_gate = db.execute(
+                select(RunGateEvaluation).where(RunGateEvaluation.workflow_run_id == receipt.run_id)
+            ).scalar_one()
+            assert persisted_gate.decision == gate.decision
+            assert persisted_gate.gate_version == gate.gate_version
+            assert persisted_gate.input_fingerprint_sha256 == gate.input_fingerprint_sha256
+            assert tuple(json.loads(persisted_gate.historical_excluded_vi002_ids)) == (
+                gate.historical_excluded_vi002_ids
+            )
+            persisted_gate_id = persisted_gate.id
+            assert persisted_sources() == sources_before
+            assert issue_ledger() == issues_before
+            db.rollback()
+            if omission_count <= 20:
+                assert (
+                    gate.replayed
+                    and gate.input_fingerprint_sha256 == before.input_fingerprint_sha256
+                )
+                assert replace(gate, replayed=False) == before
+            else:
+                assert not gate.replayed
+            replay = evaluate_run_verification_gate(
+                db,
+                principal=principal,
+                run_id=receipt.run_id,
+                validation_clock=CLOCK,
+                upload_root=str(tmp_path / "uploads"),
+            )
+            assert replay.replayed and replace(replay, replayed=gate.replayed) == gate
+            assert gate_counts() == (1, 0, 1)
+            assert issue_ledger() == issues_before
+            db.rollback()
+            evidence = build_run_evaluable_review_evidence(
+                db,
+                principal=principal,
+                run_id=receipt.run_id,
+                validation_clock=CLOCK,
+                upload_root=str(tmp_path / "uploads"),
+            )
+            assert evidence.historical_excluded_vi002_ids == gate.historical_excluded_vi002_ids
+            assert evidence.gate_input_fingerprint_sha256 == gate.input_fingerprint_sha256
+            assert evidence.gate_evaluation_id == persisted_gate_id
+            assert not evidence.runtime_evaluable and not evidence.rules_executed
+            assert not db.in_transaction()
+            assert gate_counts() == (1, 0, 1)
+            assert persisted_sources() == sources_before
+            assert issue_ledger() == issues_before
+            db.rollback()
+            gate_ref = state.GateEvaluationRef.model_validate_json(json.dumps(asdict(gate)))
+            assert gate_ref.gate_evaluation_id is None
+            assert (
+                state.GateEvaluationRef.model_validate_json(gate_ref.model_dump_json()) == gate_ref
+            )
+            evidence_ref = state.EvaluableEvidenceRef.model_validate_json(
+                json.dumps(
+                    {
+                        k: v
+                        for k, v in asdict(evidence).items()
+                        if k in state.EvaluableEvidenceRef.model_fields
+                    }
+                )
+            )
+            assert evidence_ref.gate_evaluation_id == evidence.gate_evaluation_id
+            assert (
+                state.EvaluableEvidenceRef.model_validate_json(evidence_ref.model_dump_json())
+                == evidence_ref
+            )
+            if omission_count == 28:
+                # Deliberately injected storage drift: F0 cannot produce an omission
+                # that is also selected. The insert tests the F1 count guard without
+                # disabling the immutable UPDATE/DELETE triggers.
+                from app.core.clock import format_utc
+
+                selected_doc = db.get(Document, selected[0])
+                gate_count = db.scalar(select(func.count()).select_from(RunGateEvaluation))
+                blocker_count = db.scalar(select(func.count()).select_from(RunGateBlocker))
+                audit_count = db.scalar(
+                    select(func.count())
+                    .select_from(AuditEvent)
+                    .where(AuditEvent.event_type == "workflow.gate.evaluated")
+                )
+                db.add(
+                    RunSourceOmission(
+                        workflow_run_id=receipt.run_id,
+                        document_id=selected_doc.id,
+                        vi002_issue_id=next(iter(issue_by_doc.values())),
+                        doctor_id=principal.user_id,
+                        reason_code=REASON,
+                        source_sha256=selected_doc.sha256,
+                        created_at=format_utc(CLOCK),
+                    )
+                )
+                db.commit()
+                with pytest.raises(ApiError, match="Run manifest is invalid") as err:
+                    evaluate_run_verification_gate(
+                        db,
+                        principal=principal,
+                        run_id=receipt.run_id,
+                        validation_clock=CLOCK,
+                        upload_root=str(tmp_path / "uploads"),
+                    )
+                assert err.value.status_code == 409
+                assert not db.in_transaction()
+                assert db.scalar(select(func.count()).select_from(RunGateEvaluation)) == gate_count
+                assert db.scalar(select(func.count()).select_from(RunGateBlocker)) == blocker_count
+                assert (
+                    db.scalar(
+                        select(func.count())
+                        .select_from(AuditEvent)
+                        .where(AuditEvent.event_type == "workflow.gate.evaluated")
+                    )
+                    == audit_count
+                )
+                db.rollback()

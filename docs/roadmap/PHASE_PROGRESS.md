@@ -2150,3 +2150,39 @@ As reviewed by Central Engineering, the owner executed Windows build 22621 / Pow
 - **Disposition:** `P5_S2_B1=ACCEPTED_MERGED`, `P5_S2_B2_CAPACITY=ACCEPTED_MERGED`, `P5_S2_B5_CORE=ACCEPTED_MERGED`, `F0_PREVENTIVE_FENCING=OWNER_ACCEPTED_PENDING_INTEGRATION`, `P5=IN_REVIEW_NOT_ACCEPTED`.
 - **Still open:** B2 producer projection refusal; omission limits and P3 representability; additional schema-integrity obligations; B3/B4 persistence, leases and tool auditing; migration `0009`; C/D checkpoint integrity and graph orchestration; runtime activation and later P5 stages; Issue #14; P3 `GOLD-EX-11=FAIL / NOT PROVEN` and deferred P4 obligations. No agent-controlled merge, self-approval, runtime activation or phase advancement.
 - **Safety:** academic/synthetic data only — **NOT FOR CLINICAL USE**.
+
+### 2026-12-06 — P5-S2-B2 remaining proof authorization
+
+Owner authorization [OWNER-AUTHORIZE-P5-S2-B2-REMAINING-PROOF](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7449117177) was verified live on PR #49 before experiments. Required base `26dddd00e1080b80f51859c430dead72ea9e5ae4`; isolated branch `arena/5c7e7972-ai-doctor-followup-agent`. Only append-only proof documentation is authorized; executable changes, runtime activation, merge and phase acceptance are not authorized. P5 remains IN_REVIEW. Academic synthetic data only; not for clinical use.
+
+### 2026-12-06 — B2 remaining proof environment recovery authorization
+
+The owner decision [OWNER-AUTHORIZE-P5-S2-B2-PROOF-ENVIRONMENT-RECOVERY](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7449244707) was verified live and recorded before continuation. It authorizes supplementary isolated Python 3.11 with unchanged applicable hash-locked dependencies, while Python 3.12 remains the supported runtime, and permits only append-only changes to the two existing proof documents. Entry HEAD `d66baee79b4e187350f7ff2ddb38224e8adcb141`, tree `05133d97297fb3a716961bfd9bfae5e3e9dde103`. The prior blocked record is preserved; no implementation, runtime activation, merge or phase acceptance is authorized.
+
+### 2026-12-06 — B2 supplementary recovery evidence, owner proof execution required
+
+The authorized external Python 3.11 environment was provisioned using unchanged hash-locked dependencies; this is supplementary and does not replace supported Python 3.12 evidence. A migrated synthetic **fixture-row** experiment found F0 accepts and persists 21 and 28 omission rows while F1 refuses above 20 and S0 cannot represent the two >20 lists. Full P3 API-produced lineage reachability, projection-refusal implementation proof and scoped P3 issue limits remain outstanding. The phase report records exact boundaries, limitations, a partial reproducible owner rerun packet, and a provisional decision proposal. `B2_REMAINING=OWNER_PROOF_EXECUTION_REQUIRED`; `P5=IN_REVIEW_NOT_ACCEPTED`. No implementation, merge, runtime activation or phase acceptance.
+
+### 2026-12-06 — B2 proof completion continuation
+
+Live owner decisions [original proof](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/49#issuecomment-7449117177) and [environment recovery](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7449244707) were reverified. Entry HEAD `c4c48c8acd50509adf481aabd5d1036f8a768341`, tree `acbf1bfa79d11c423d980411115a601cf160c039`. Supplementary API-produced recovery-chain witnesses now reach 20, 21 and 28 omissions; 21/28 remain rejected by F1 after successful F0 persistence. A disposable projection experiment also ran. The comprehensive owner packet and some proof obligations remain incomplete; `B2_REMAINING=OWNER_PROOF_EXECUTION_REQUIRED` does **not** mean the packet is complete. P5 remains IN_REVIEW_NOT_ACCEPTED.
+
+### 2026-12-06 — owner authorizes B2 omission alignment
+
+Before executable changes, verified live [OWNER-AUTHORIZE-P5-S2-B2-OMISSION-ALIGNMENT](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7449474968). Entry HEAD `ed055140b9dacee8b7b609c9547311127ef0a95b`, tree `8cda0fced814f67b8416c3e2ec23ffe8cdc80def`. The owner authorizes only Option A: F1 and both S0 omission capacities to 28, preserving other bounds, identities, fingerprints and transaction behavior; existing workflow, state, gate and bridge versions remain unchanged for this bounded pre-runtime expansion. Old readers reject lists above 20; no checkpoint compatibility or conversion is authorized. General projection refusal and P3 scope remain open; no merge or phase acceptance.
+
+### 2026-12-06 — B2 omission alignment candidate; D-09 pairing pending
+
+F1 and S0 omission capacity is aligned to 28 in the owner-authorized candidate, with API-produced 0/19/20/21/28 positive witnesses, prior-predicate replay and first-F1 evidence, and 9-depth/29-lineage negative witnesses. Supplementary full P4/P5 passed; full backend under the isolated 3.11 venv has one failure, the unchanged D-09 handoff pairing. Actual collection is **1668 collected, of which 443 are P3**; a separate owner decision is required before changing the handoff. `B2_OMISSION_ALIGNMENT=CANDIDATE_REVIEW_REQUIRED`; projection refusal and P3 representability remain OPEN; P5 remains IN_REVIEW_NOT_ACCEPTED.
+
+### 2026-12-06 — B2 omission R1 and D-09 authorization
+
+Before changes, verified live owner decision [OWNER-AUTHORIZE-P5-S2-B2-OMISSION-R1-D09-1668-443](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7449879403). Entry HEAD `cbc84b00215f64b14e50c6d0a8d688d768ed5e5f`, tree `43e2a9c74af3f38a24df9081c61bba0889a606df`; owner authorizes only strengthening the existing omission test and, conditional on identical collection identities, append-only D-09 reconciliation to 1668 / 443. No production, guard, other test, dependency, version, migration, runtime or phase-acceptance change is authorized. General projection refusal and P3 representability remain open.
+
+### 2026-12-06 — B2 omission R1 tested; hosted and owner verification pending
+
+The existing API-chain test now exercises the unpatched production limit after a scoped old-limit comparison and checks exact persistence, replay, bridge and P3-ledger behavior. The complete entry and R1 node inventories matched; D-09 handoff was appended with the separately owner-authorized 1668 / 443 collection pairing. Supplementary full backend: 1664 passed, 4 skipped; final supported Python 3.12 hosted CI and owner Windows verification remain required. `B2_OMISSION_ALIGNMENT=CANDIDATE_REVIEW_REQUIRED`; general projection refusal and P3 representability remain OPEN; P5 IN_REVIEW_NOT_ACCEPTED.
+
+### 2026-12-06 — owner accepts B2 omission alignment pending integration
+
+Before the final phase-report append, verified live [OWNER-ACCEPT-P5-S2-B2-OMISSION-ALIGNMENT](https://github.com/Muhammed-Fathi/AI-Doctor-FollowUp-Agent/pull/55#issuecomment-7452380127). The owner accepts the bounded omission-capacity alignment, R1 regression correction and D-09 reconciliation at tested HEAD `bbcbcfabe7039f5007f3115e2909cedcbcf771e4`, tree `9c488ab5e7b5454f220799d951f4073311f77e20`, pending independent review of this documentation continuation and owner-controlled integration. Older readers reject lists above 20; no checkpoint compatibility, silent conversion, runtime activation or Phase 5 acceptance is claimed. General projection refusal and P3 representability remain open.
